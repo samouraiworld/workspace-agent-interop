@@ -1,0 +1,47 @@
+# Minimal local reference topology for exercising LaSuiteDocsLiveClient against
+# a real upstream suitenumerique/docs backend + PostgreSQL + Redis.
+# Provide OIDC_RS_* and DJANGO_SECRET_KEY via environment variables (never commit secrets).
+
+services:
+  postgresql:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: docs
+      POSTGRES_USER: docs
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-docs-dev-only}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docs -d docs"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  docs-backend:
+    image: lasuite/docs-backend:v4.4.0
+    depends_on:
+      postgresql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8071:8000"
+    environment:
+      DJANGO_CONFIGURATION: Development
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-replace-with-local-dev-secret}
+      DB_HOST: postgresql
+      DB_NAME: docs
+      DB_USER: docs
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-docs-dev-only}
+      REDIS_URL: redis://redis:6379/1
+      OIDC_RS_ENABLED: "True"
+      OIDC_RS_CLIENT_ID: ${OIDC_RS_CLIENT_ID:-docs-rs}
+      OIDC_RS_CLIENT_SECRET: ${OIDC_RS_CLIENT_SECRET:-replace-with-rs-secret}
+      OIDC_OP_INTROSPECTION_ENDPOINT: ${OIDC_OP_INTROSPECTION_ENDPOINT:-http://host.docker.internal:8090/oauth/introspect}
+      OIDC_RS_ALLOWED_AUDIENCES: ${OIDC_RS_ALLOWED_AUDIENCES:-docs.local.test}

@@ -1,0 +1,233 @@
+"""Unit and live-loopback tests for the La Suite Docs (suitenumerique/docs) adapter."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from types import SimpleNamespace
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from examples.lasuite_docs_live.run_live_check import run_loopback_check
+from workspace_agent_auth.audit import (
+    AuditChainSigner,
+    AuditSinkUnavailableError,
+    InMemoryAuditSink,
+    TrustedKeyRegistry,
+    verify_audit_chain,
+)
+from workspace_agent_auth.lasuite_adapter import (
+    LaSuiteDelegatedAgentPermission,
+    LaSuiteDocsLiveClient,
+    validate_document_id,
+    validate_service_base_url,
+)
+from workspace_agent_auth.models import ActorClaim, DelegationMetadata, IntrospectionResponse
+from workspace_agent_auth.policy import ResourceMetadata, ResourcePolicyEngine
+
+
+@dataclass
+class _FakeDoc:
+    id: str
+    title: str
+    allowed_subjects: frozenset[str]
+    confidential: bool = False
+    encryption_tier: str = "standard"
+
+
+def _make_introspection(
+    *,
+    now: int,
+    scope: str = "docs:document:list docs:document:retrieve",
+    resource_ids: tuple[str, ...] = ("doc-pub-1",),
+    active: bool = True,
+) -> IntrospectionResponse:
+    return IntrospectionResponse(
+        active=active,
+        sub="alice@coop.test",
+        aud="docs.local.test",
+        scope=scope,
+        exp=now + 120,
+        jti="jti-test-1",
+        act=ActorClaim(iss="https://agents.test", sub="agent:assistant"),
+        wc_delegation=DelegationMetadata(
+            version="0.1",
+            delegation_depth=1,
+            resource_ids=resource_ids,
+            confidential_access="denied",
+        ),
+    )
+
+
+def test_service_base_url_enforces_https_outside_loopback_and_rejects_embedded_creds() -> None:
+    assert validate_service_base_url("https://docs.example.org/") == "https://docs.example.org"
+    assert validate_service_base_url("http://127.0.0.1:8071/") == "http://127.0.0.1:8071"
+    assert validate_service_base_url("http://localhost:8071") == "http://localhost:8071"
+
+    with pytest.raises(ValueError, match="Plaintext http://"):
+        validate_service_base_url("http://docs.example.org")
+    with pytest.raises(ValueError, match="Plaintext http://"):
+        validate_service_base_url("http://127.0.0.1:8071", allow_insecure_loopback=False)
+    with pytest.raises(ValueError, match="credentials"):
+        validate_service_base_url("https://user:pass@docs.example.org")
+    with pytest.raises(ValueError, match="query or fragment"):
+        validate_service_base_url("https://docs.example.org?a=1")
+    with pytest.raises(ValueError, match="query or fragment"):
+        validate_service_base_url("https://docs.example.org#frag")
+
+
+def test_validate_document_id_rejects_traversal_and_query_smuggling() -> None:
+    assert validate_document_id("doc-123_ABC") == "doc-123_ABC"
+    for bad in ("../admin", "doc/123", "doc?admin=1", "doc#frag", "doc-123\n", "", "a" * 129):
+        with pytest.raises(ValueError, match="Invalid La Suite document id"):
+            validate_document_id(bad)
+
+
+def test_drf_permission_enforces_resource_binding_confidential_refusal_and_fail_closed_audit() -> (
+    None
+):
+    now = 1_700_000_000
+    key = Ed25519PrivateKey.generate()
+    sink = InMemoryAuditSink()
+    signer = AuditChainSigner(
+        audience="docs.local.test",
+        kid="docs-k1",
+        private_key=key,
+        pseudonym_salt=b"0123456789abcdef0123456789abcdef",
+        sink=sink,
+    )
+    registry = TrustedKeyRegistry({("docs.local.test", "docs-k1"): key.public_key()})
+    perm_cls = LaSuiteDelegatedAgentPermission.as_drf_permission_class(
+        policy_engine=ResourcePolicyEngine(self_audience="docs.local.test", wall_clock=lambda: now),
+        audit_signer=signer,
+    )
+    perm = perm_cls()
+
+    # Empty resource_ids fails closed on list AND create
+    req_empty = SimpleNamespace(
+        method="POST",
+        user=SimpleNamespace(is_authenticated=True),
+        wc_introspection=_make_introspection(
+            now=now, scope="docs:document:list docs:document:create", resource_ids=()
+        ),
+    )
+    assert perm.has_permission(req_empty, SimpleNamespace(action="list")) is False
+    assert perm.has_permission(req_empty, SimpleNamespace(action="create")) is False
+
+    # filter_authorized_resources hides confidential/E2EE/out-of-scope docs before serialization
+    req = SimpleNamespace(
+        method="GET",
+        user=SimpleNamespace(is_authenticated=True),
+        wc_introspection=_make_introspection(
+            now=now,
+            scope="docs:document:list docs:document:retrieve docs:document:create",
+            resource_ids=("doc-pub-1", "doc-conf-1"),
+        ),
+    )
+    filtered = perm.filter_authorized_resources(
+        req,
+        [
+            _FakeDoc(
+                id="doc-pub-1",
+                title="Public",
+                allowed_subjects=frozenset({"alice@coop.test"}),
+            ),
+            _FakeDoc(
+                id="doc-conf-1",
+                title="Secret",
+                allowed_subjects=frozenset({"alice@coop.test"}),
+                confidential=True,
+            ),
+            _FakeDoc(
+                id="doc-unbound",
+                title="Other",
+                allowed_subjects=frozenset({"alice@coop.test"}),
+            ),
+        ],
+    )
+    assert [m.resource_id for m in filtered] == ["doc-pub-1"]
+
+    # Create action succeeds with bound resource_ids and writes an audit event
+    assert perm.has_permission(req, SimpleNamespace(action="create")) is True
+
+    view = SimpleNamespace(action="retrieve")
+
+    pub_doc = _FakeDoc(
+        id="doc-pub-1", title="Public", allowed_subjects=frozenset({"alice@coop.test"})
+    )
+    assert perm.has_permission(req, view) is True
+    assert perm.has_object_permission(req, view, pub_doc) is True
+    assert (
+        perm.has_object_permission(
+            req,
+            view,
+            _FakeDoc(
+                id="doc-conf-1",
+                title="Secret",
+                allowed_subjects=frozenset({"alice@coop.test"}),
+                confidential=True,
+            ),
+        )
+        is False
+    )
+    assert (
+        perm.has_object_permission(
+            req,
+            view,
+            ResourceMetadata(
+                resource_id="doc-unbound-2",
+                title="Unbound",
+                allowed_subjects=frozenset({"alice@coop.test"}),
+            ),
+        )
+        is False
+    )
+
+    # Unknown DRF action or missing introspection fails closed
+    assert perm.has_permission(req, SimpleNamespace(action="unknown_custom_action")) is False
+    assert perm.has_permission(SimpleNamespace(method="GET", user=None), view) is False
+
+    # Audit chain verifies cleanly with zero raw email PII (every denial & write audited)
+    events = sink.list_events()
+    assert verify_audit_chain(events, registry, expected_head=signer.head_checkpoint()) == 8
+    for ev in events:
+        assert "alice@coop.test" not in ev.model_dump_json(by_alias=True, exclude_none=True)
+
+    # Audit sink outage fails closed on both create and object checks
+    sink.fail_writes = True
+    with pytest.raises(AuditSinkUnavailableError):
+        perm.has_permission(req, SimpleNamespace(action="create"))
+    with pytest.raises(AuditSinkUnavailableError):
+        perm.has_object_permission(req, view, pub_doc)
+
+
+def test_live_client_rejects_empty_resource_ids_authority_override_and_passes_loopback() -> None:
+    with (
+        LaSuiteDocsLiveClient(
+            menshen_base_url="http://127.0.0.1:9999",
+            docs_base_url="http://127.0.0.1:9998",
+            client_id="cid",
+            client_secret="csec",
+        ) as client,
+    ):
+        with pytest.raises(ValueError, match="explicit resource_id"):
+            client.exchange_token(
+                subject_token="s",
+                actor_token="a",
+                audience="docs.local.test",
+                scope="docs:document:retrieve",
+                resource_ids=(),
+            )
+        with pytest.raises(ValueError, match="Invalid endpoint path"):
+            client.exchange_token(
+                subject_token="s",
+                actor_token="a",
+                audience="docs.local.test",
+                scope="docs:document:retrieve",
+                resource_ids=("doc-1",),
+                token_endpoint_path="@evil.example/steal",
+            )
+        with pytest.raises(ValueError, match="Invalid endpoint path"):
+            client.revoke_token("tok", revoke_endpoint_path="//evil.example/steal")
+
+    assert run_loopback_check() == 0

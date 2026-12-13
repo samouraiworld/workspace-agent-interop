@@ -32,6 +32,7 @@ jobs:
           pytest -v
           python3 scripts/mutation_check.py
           python3 -m examples.mcp_lasuite_docs.run_demo
+          DOCS_BASE_URL="" python3 -m examples.lasuite_docs_live.run_live_check
 
   workflow-security:
     runs-on: ubuntu-24.04

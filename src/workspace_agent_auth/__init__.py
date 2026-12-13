@@ -20,6 +20,14 @@ from .audit import (
     verify_audit_chain,
 )
 from .jcs import JcsError, canonicalize, loads_strict
+from .lasuite_adapter import (
+    DRF_ACTION_TO_SCOPE,
+    LaSuiteDelegatedAgentPermission,
+    LaSuiteDocsLiveClient,
+    LaSuitePermissionOutcome,
+    validate_document_id,
+    validate_service_base_url,
+)
 from .models import (
     ActorClaim,
     AuditEvent,
@@ -41,6 +49,7 @@ from .policy import (
 )
 
 __all__ = [
+    "DRF_ACTION_TO_SCOPE",
     "ActorClaim",
     "ActorJwtVerifier",
     "AttenuationEngine",
@@ -58,6 +67,9 @@ __all__ = [
     "IntrospectionCache",
     "IntrospectionResponse",
     "JcsError",
+    "LaSuiteDelegatedAgentPermission",
+    "LaSuiteDocsLiveClient",
+    "LaSuitePermissionOutcome",
     "MayActClaim",
     "OAuthError",
     "ResourceMetadata",
@@ -72,6 +84,8 @@ __all__ = [
     "parse_scopes",
     "pseudonymize_identifier",
     "token_lookup_key",
+    "validate_document_id",
     "validate_scope",
+    "validate_service_base_url",
     "verify_audit_chain",
 ]
