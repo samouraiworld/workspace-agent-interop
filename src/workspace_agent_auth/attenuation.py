@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import threading
 from collections.abc import Callable
@@ -45,16 +46,24 @@ class AttenuationError(Exception):
         self.status_code = status_code
 
 
+_B64URL_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
+
+
 def _b64url_encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
 def _b64url_decode(raw: str) -> bytes:
+    if not raw or not _B64URL_RE.fullmatch(raw):
+        raise AttenuationError("invalid_request", "Malformed base64url segment in JWT.")
     padding = "=" * (-len(raw) % 4)
     try:
-        return base64.urlsafe_b64decode((raw + padding).encode("ascii"))
+        decoded = base64.urlsafe_b64decode((raw + padding).encode("ascii"))
     except (ValueError, UnicodeEncodeError) as exc:
         raise AttenuationError("invalid_request", "Malformed base64url segment in JWT.") from exc
+    if _b64url_encode(decoded) != raw:
+        raise AttenuationError("invalid_request", "Non-canonical base64url segment in JWT.")
+    return decoded
 
 
 def sign_eddsa_jwt(
@@ -357,14 +366,16 @@ class AttenuationEngine:
         if next_depth > MAX_DELEGATION_DEPTH:
             raise AttenuationError("invalid_request", "Delegation depth exceeds v0.1 maximum of 2.")
 
-        if (
-            subject.parent_delegation_depth > 0
-            and subject.parent_audience is not None
-            and subject.parent_audience != request.audience
-        ):
-            raise AttenuationError(
-                "invalid_target", "Depth-2 delegation cannot pivot across target audiences."
-            )
+        if subject.parent_delegation_depth > 0:
+            if not subject.parent_audience:
+                raise AttenuationError(
+                    "invalid_request",
+                    "Depth-2 delegation requires an explicit parent_audience binding.",
+                )
+            if subject.parent_audience != request.audience:
+                raise AttenuationError(
+                    "invalid_target", "Depth-2 delegation cannot pivot across target audiences."
+                )
 
         try:
             requested_scopes = parse_scopes(request.scope)
@@ -400,18 +411,17 @@ class AttenuationEngine:
                 "Delegation requests must bind at least one explicit resource_id.",
             )
 
-        if (
-            subject.parent_delegation_depth > 0
-            and subject.parent_resource_ids
-            and (
-                not requested_resources
-                or not set(requested_resources).issubset(set(subject.parent_resource_ids))
-            )
-        ):
-            raise AttenuationError(
-                "invalid_request",
-                "Depth-2 resource_ids must be a non-empty subset of parent resource_ids.",
-            )
+        if subject.parent_delegation_depth > 0:
+            if not subject.parent_resource_ids:
+                raise AttenuationError(
+                    "invalid_request",
+                    "Depth-2 delegation requires non-empty parent_resource_ids.",
+                )
+            if not set(requested_resources).issubset(set(subject.parent_resource_ids)):
+                raise AttenuationError(
+                    "invalid_request",
+                    "Depth-2 resource_ids must be a non-empty subset of parent resource_ids.",
+                )
 
         t_max = min(rule.max_ttl_seconds, MAX_AGENT_TTL_SECONDS)
         if request.requested_ttl is not None:

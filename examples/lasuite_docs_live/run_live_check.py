@@ -57,6 +57,9 @@ def _run_against_external() -> int:
         list_resp = client.list_documents(exchanged.access_token)
         doc_resp = client.retrieve_document(exchanged.access_token, os.environ["TARGET_DOC_ID"])
         rev_resp = client.revoke_token(exchanged.access_token)
+        post_rev_resp = client.retrieve_document(
+            exchanged.access_token, os.environ["TARGET_DOC_ID"]
+        )
         print(
             json.dumps(
                 {
@@ -65,11 +68,18 @@ def _run_against_external() -> int:
                     "list_status": list_resp.status_code,
                     "retrieve_status": doc_resp.status_code,
                     "revoke_status": rev_resp.status_code,
+                    "post_revoke_status": post_rev_resp.status_code,
                 },
                 indent=2,
             )
         )
-        return 0 if (list_resp.status_code == 200 and doc_resp.status_code == 200) else 1
+        ok = (
+            list_resp.status_code == 200
+            and doc_resp.status_code == 200
+            and rev_resp.status_code == 200
+            and post_rev_resp.status_code in {401, 403}
+        )
+        return 0 if ok else 1
 
 
 def run_loopback_check() -> int:
@@ -92,6 +102,7 @@ def run_loopback_check() -> int:
             docs_base_url=ctx.docs_url,
             client_id=ctx.source_client_id,
             client_secret=ctx.source_client_secret,
+            allow_insecure_loopback=True,
         ) as client:
             exchanged = client.exchange_token(
                 subject_token=ctx.human_subject_token,

@@ -117,9 +117,9 @@ class MenshenReferenceState:
         try:
             decoded = base64.b64decode(authorization[6:].strip()).decode("utf-8")
             raw_id, raw_secret = decoded.split(":", 1)
-            # Preserve '+' in raw HTTP Basic credentials while decoding RFC 6749 percent-escapes.
-            client_id = urllib.parse.unquote(raw_id)
-            client_secret = urllib.parse.unquote(raw_secret)
+            # RFC 6749 Section 2.3.1: decode form-urlencoded Basic credentials.
+            client_id = urllib.parse.unquote_plus(raw_id)
+            client_secret = urllib.parse.unquote_plus(raw_secret)
         except (ValueError, UnicodeDecodeError):
             return None
         expected = self._creds.get(client_id)
@@ -232,13 +232,9 @@ class MenshenReferenceState:
         t_hash = token_lookup_key(self._pepper, raw_token)
         with self._lock:
             stored = self._delegations.get(t_hash)
-            if stored is None:
+            if stored is None or stored.client_id != caller_service:
+                # RFC 7009 + spec §3.4: indistinguishable 200 no-op prevents existence oracle.
                 return 200, {"status": "revoked"}
-            if stored.client_id != caller_service:
-                return 403, {
-                    "error": "access_denied",
-                    "error_description": "Only the requesting source service may revoke.",
-                }
         self._cascade_revoke_hash(t_hash)
         return 200, {"status": "revoked"}
 

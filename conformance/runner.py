@@ -295,6 +295,10 @@ class LocalLoopbackAdapter:
         assert self.docs_state is not None
         return self.docs_state.audit_sink.list_events()
 
+    def get_audit_head_checkpoint(self) -> tuple[int, str]:
+        assert self.docs_state is not None
+        return self.docs_state.audit_signer.head_checkpoint()
+
     def get_trusted_keys(self) -> TrustedKeyRegistry:
         return self._registry
 
@@ -397,9 +401,13 @@ def run_conformance_suite(adapter: FixtureAdapter) -> list[ConformanceResult]:
                 actor_token=_make_actor_jwt(ctx, "agent:minutes", "c03a"),
                 audience="lasuite-docs",
                 scope="docs:document:retrieve",
+                resource_ids=ctx.public_doc_id,
                 requested_ttl=301,
             )
-            assert r3a.status_code == 400 and r3a.json()["error"] == "invalid_request"
+            if r3a.status_code != 400 or r3a.json().get("error") != "invalid_request":
+                raise AssertionError(f"CONF-03a failed: {r3a.status_code} {r3a.text}")
+            if "requested_ttl" not in r3a.json().get("error_description", ""):
+                raise AssertionError(f"CONF-03a hit wrong guard: {r3a.text}")
             r3b = exchange(
                 auth=src_auth,
                 subject_token=ctx.human_short_ttl_token,
@@ -409,7 +417,8 @@ def run_conformance_suite(adapter: FixtureAdapter) -> list[ConformanceResult]:
                 resource_ids=ctx.public_doc_id,
                 requested_ttl=300,
             )
-            assert r3b.status_code == 200 and r3b.json()["expires_in"] <= 46
+            if r3b.status_code != 200 or r3b.json()["expires_in"] > 46:
+                raise AssertionError(f"CONF-03b failed: {r3b.status_code} {r3b.text}")
             results.append(ConformanceResult("CONF-03", True, "TTL capped to min(T_max, sub.exp)"))
 
             # CONF-04: Instance binding blocks non-delegated resource_id
@@ -428,16 +437,20 @@ def run_conformance_suite(adapter: FixtureAdapter) -> list[ConformanceResult]:
                 actor_token="unverified-agent-string",
                 audience="lasuite-docs",
                 scope="docs:document:retrieve",
+                resource_ids=ctx.public_doc_id,
             )
-            assert r5a.status_code == 400 and r5a.json()["error"] == "invalid_request"
+            if r5a.status_code != 400 or "JWT" not in r5a.json().get("error_description", ""):
+                raise AssertionError(f"CONF-05a failed: {r5a.status_code} {r5a.text}")
             r5b = exchange(
                 auth=src_auth,
                 subject_token=ctx.human_may_act_token,
                 actor_token=_make_actor_jwt(ctx, "agent:rogue", "c05b"),
                 audience="lasuite-docs",
                 scope="docs:document:retrieve",
+                resource_ids=ctx.public_doc_id,
             )
-            assert r5b.status_code == 400 and r5b.json()["error"] == "invalid_request"
+            if r5b.status_code != 400 or "may_act" not in r5b.json().get("error_description", ""):
+                raise AssertionError(f"CONF-05b failed: {r5b.status_code} {r5b.text}")
             results.append(ConformanceResult("CONF-05", True, "Actor JWT & may_act enforced"))
 
             # CONF-06: Recursive depth-2 allowed, depth-3 blocked
@@ -536,32 +549,48 @@ def run_conformance_suite(adapter: FixtureAdapter) -> list[ConformanceResult]:
             assert ctx.canary_secret not in list_r10.text
             results.append(ConformanceResult("CONF-10", True, "Collection filtered confidentials"))
 
-            # CONF-11: End-to-end RFC 7009 revocation (non-source blocked, source revokes within T)
+            # CONF-11: RFC 7009 revocation (foreign caller gets anti-oracle 200; source revokes)
             bad_rev = client.post(
                 f"{ctx.menshen_url}/auth/token/revoke/",
                 data={"token": tok_conf_test},
                 auth=(ctx.other_service_id, ctx.other_service_secret),
             )
-            assert bad_rev.status_code == 403
+            if bad_rev.status_code != 200:
+                raise AssertionError(f"CONF-11 anti-oracle revoke status {bad_rev.status_code}")
+            # Token MUST remain active after non-owner revoke attempt
+            adapter.invalidate_docs_cache()
+            still_ok = client.get(
+                f"{ctx.docs_url}/external_api/v1.0/documents/{ctx.public_doc_id}/",
+                headers={"Authorization": f"Bearer {tok_conf_test}"},
+            )
+            if still_ok.status_code != 200:
+                raise AssertionError(
+                    f"CONF-11 foreign caller revoked token: {still_ok.status_code}"
+                )
             ok_rev = client.post(
                 f"{ctx.menshen_url}/auth/token/revoke/",
                 data={"token": tok_conf_test},
                 auth=src_auth,
             )
-            assert ok_rev.status_code == 200
+            if ok_rev.status_code != 200:
+                raise AssertionError(f"CONF-11 owner revoke failed: {ok_rev.status_code}")
             # Idempotent repeat revoke returns 200 (RFC 7009 Section 2.2)
             idem_rev = client.post(
                 f"{ctx.menshen_url}/auth/token/revoke/",
                 data={"token": tok_conf_test},
                 auth=src_auth,
             )
-            assert idem_rev.status_code == 200
+            if idem_rev.status_code != 200:
+                raise AssertionError(f"CONF-11 idempotent revoke failed: {idem_rev.status_code}")
             time.sleep(ctx.max_revocation_lag_seconds + 0.1)
             post_rev = client.get(
                 f"{ctx.docs_url}/external_api/v1.0/documents/{ctx.public_doc_id}/",
                 headers={"Authorization": f"Bearer {tok_conf_test}"},
             )
-            assert post_rev.status_code == 401
+            if post_rev.status_code != 401:
+                raise AssertionError(
+                    f"CONF-11 token still active after revoke: {post_rev.status_code}"
+                )
             results.append(ConformanceResult("CONF-11", True, "RFC 7009 revoke enforced <= T_max"))
 
             # CONF-12: Parent human token revocation cascades to depth-1 and depth-2 children
@@ -620,16 +649,41 @@ def run_conformance_suite(adapter: FixtureAdapter) -> list[ConformanceResult]:
             adapter.set_audit_sink_outage(False)
 
             events = adapter.get_audit_events()
-            verified_count = verify_audit_chain(events, adapter.get_trusted_keys())
-            assert verified_count == len(events) and verified_count >= 10
-            # Verify tamper rejection on live audit log
+            head = adapter.get_audit_head_checkpoint()
+            verified_count = verify_audit_chain(
+                events,
+                adapter.get_trusted_keys(),
+                expected_head=head,
+                expected_audience="lasuite-docs",
+            )
+            if verified_count != len(events) or verified_count < 10:
+                raise AssertionError(f"CONF-14 unexpected verified count: {verified_count}")
+            # Verify tamper rejection AND tail-truncation rejection on live audit log
             tampered = [events[0].model_copy(update={"decision": "deny"}), *events[1:]]
             tamper_rejected = False
             try:
-                verify_audit_chain(tampered, adapter.get_trusted_keys())
+                verify_audit_chain(
+                    tampered,
+                    adapter.get_trusted_keys(),
+                    expected_head=head,
+                    expected_audience="lasuite-docs",
+                )
             except AuditVerificationError:
                 tamper_rejected = True
-            assert tamper_rejected
+            if not tamper_rejected:
+                raise AssertionError("CONF-14 failed to reject tampered audit event")
+            trunc_rejected = False
+            try:
+                verify_audit_chain(
+                    events[:-1],
+                    adapter.get_trusted_keys(),
+                    expected_head=head,
+                    expected_audience="lasuite-docs",
+                )
+            except AuditVerificationError:
+                trunc_rejected = True
+            if not trunc_rejected:
+                raise AssertionError("CONF-14 failed to detect tail truncation")
             results.append(
                 ConformanceResult("CONF-14", True, f"Fail-closed 503 + {verified_count} sigs ok")
             )

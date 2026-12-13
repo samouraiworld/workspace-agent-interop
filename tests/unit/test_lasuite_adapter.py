@@ -61,13 +61,21 @@ def _make_introspection(
 
 def test_service_base_url_enforces_https_outside_loopback_and_rejects_embedded_creds() -> None:
     assert validate_service_base_url("https://docs.example.org/") == "https://docs.example.org"
-    assert validate_service_base_url("http://127.0.0.1:8071/") == "http://127.0.0.1:8071"
-    assert validate_service_base_url("http://localhost:8071") == "http://localhost:8071"
+    assert (
+        validate_service_base_url("http://127.0.0.1:8071/", allow_insecure_loopback=True)
+        == "http://127.0.0.1:8071"
+    )
+    assert (
+        validate_service_base_url("http://LOCALHOST:8071", allow_insecure_loopback=True)
+        == "http://LOCALHOST:8071"
+    )
 
     with pytest.raises(ValueError, match="Plaintext http://"):
         validate_service_base_url("http://docs.example.org")
     with pytest.raises(ValueError, match="Plaintext http://"):
-        validate_service_base_url("http://127.0.0.1:8071", allow_insecure_loopback=False)
+        validate_service_base_url("http://127.0.0.1:8071")
+    with pytest.raises(ValueError, match="Plaintext http://"):
+        validate_service_base_url("http://localhost.:8071", allow_insecure_loopback=True)
     with pytest.raises(ValueError, match="credentials"):
         validate_service_base_url("https://user:pass@docs.example.org")
     with pytest.raises(ValueError, match="query or fragment"):
@@ -147,8 +155,9 @@ def test_drf_permission_enforces_resource_binding_confidential_refusal_and_fail_
     )
     assert [m.resource_id for m in filtered] == ["doc-pub-1"]
 
-    # Create action succeeds with bound resource_ids and writes an audit event
-    assert perm.has_permission(req, SimpleNamespace(action="create")) is True
+    # Delegated create is DENIED by default (fail-closed) and audited
+    assert perm.has_permission(req, SimpleNamespace(action="create")) is False
+    assert req.wc_auth_outcome.decision.audit_reason == "delegated_create_not_permitted"
 
     view = SimpleNamespace(action="retrieve")
 
@@ -187,9 +196,17 @@ def test_drf_permission_enforces_resource_binding_confidential_refusal_and_fail_
     assert perm.has_permission(req, SimpleNamespace(action="unknown_custom_action")) is False
     assert perm.has_permission(SimpleNamespace(method="GET", user=None), view) is False
 
-    # Audit chain verifies cleanly with zero raw email PII (every denial & write audited)
+    # Audit chain verifies cleanly with zero raw email PII (every permission & object check audited)
     events = sink.list_events()
-    assert verify_audit_chain(events, registry, expected_head=signer.head_checkpoint()) == 8
+    assert (
+        verify_audit_chain(
+            events,
+            registry,
+            expected_head=signer.head_checkpoint(),
+            expected_audience="docs.local.test",
+        )
+        == 9
+    )
     for ev in events:
         assert "alice@coop.test" not in ev.model_dump_json(by_alias=True, exclude_none=True)
 
@@ -202,14 +219,25 @@ def test_drf_permission_enforces_resource_binding_confidential_refusal_and_fail_
 
 
 def test_live_client_rejects_empty_resource_ids_authority_override_and_passes_loopback() -> None:
-    with (
+    # Plaintext loopback http:// MUST be refused by default unless explicitly opted in
+    with pytest.raises(ValueError, match="Plaintext http:// refused"):
         LaSuiteDocsLiveClient(
             menshen_base_url="http://127.0.0.1:9999",
             docs_base_url="http://127.0.0.1:9998",
             client_id="cid",
             client_secret="csec",
+        )
+
+    with (
+        LaSuiteDocsLiveClient(
+            menshen_base_url="http://127.0.0.1:9999",
+            docs_base_url="http://127.0.0.1:9998",
+            client_id="cid",
+            client_secret="super-secret-value",
+            allow_insecure_loopback=True,
         ) as client,
     ):
+        assert "super-secret-value" not in repr(client)
         with pytest.raises(ValueError, match="explicit resource_id"):
             client.exchange_token(
                 subject_token="s",

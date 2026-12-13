@@ -121,15 +121,22 @@ class DocsReferenceState:
             except (ValueError, ValidationError):
                 self.log_lines.append("introspection_invalid_payload")
                 return None
-            # Never authorize current request using an introspection started before an invalidation.
-            if self.cache.current_epoch() != observed_epoch:
-                continue
-            self.cache.store_if_fresh(
+            # An inactive introspection response is always safe to deny immediately.
+            if not parsed.active:
+                return parsed
+            # Never authorize using an active response started before an invalidation
+            # OR whose response latency already exceeded the revocation freshness budget.
+            stored = self.cache.store_if_fresh(
                 cache_key,
                 parsed,
                 started_mono=started_mono,
                 observed_epoch=observed_epoch,
             )
+            if not stored:
+                if self.cache.current_epoch() != observed_epoch:
+                    continue
+                self.log_lines.append("introspection_stale_response")
+                return None
             return parsed
         self.log_lines.append("introspection_epoch_contention")
         return None
@@ -194,6 +201,14 @@ def create_docs_app(state: DocsReferenceState) -> FastAPI:
             )
         intro = state.introspect_bearer(token)
         if intro is None:
+            _audit_or_503(
+                decision="deny",
+                reason="introspection_unavailable",
+                method="GET",
+                resource_ref="/external_api/v1.0/documents/",
+                required_scope=required_scope,
+                intro=None,
+            )
             return JSONResponse({"error": "introspection_unavailable"}, status_code=503)
         decision = state.policy.validate_token_context(intro, required_scope=required_scope)
         if not decision.allowed:
@@ -268,6 +283,14 @@ def create_docs_app(state: DocsReferenceState) -> FastAPI:
             )
         intro = state.introspect_bearer(token)
         if intro is None:
+            _audit_or_503(
+                decision="deny",
+                reason="introspection_unavailable",
+                method=request.method,
+                resource_ref=doc_id,
+                required_scope=required_scope,
+                intro=None,
+            )
             return JSONResponse({"error": "introspection_unavailable"}, status_code=503)
 
         with state._lock:

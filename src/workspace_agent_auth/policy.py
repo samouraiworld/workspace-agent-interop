@@ -235,7 +235,7 @@ class ResourcePolicyEngine:
                 external_error="access_denied",
                 audit_reason="resource_not_found",
             )
-        if resource.confidential or resource.encryption_tier == "e2ee":
+        if resource.confidential or resource.encryption_tier != "standard":
             return AuthorizationDecision(
                 allowed=False,
                 http_status=403,
@@ -264,16 +264,19 @@ class ResourcePolicyEngine:
         self,
         introspection: IntrospectionResponse,
         items: list[ResourceMetadata],
+        *,
+        required_scope: str = "docs:document:list",
     ) -> list[ResourceMetadata]:
-        """Filter collection rows before pagination, counts, or serialization."""
-        if not introspection.active or not introspection.sub or introspection.wc_delegation is None:
+        """Filter collection rows before pagination, counts, or serialization (fail closed)."""
+        decision = self.validate_token_context(introspection, required_scope=required_scope)
+        if not decision.allowed or not introspection.sub or introspection.wc_delegation is None:
             return []
         delegated_ids = set(introspection.wc_delegation.resource_ids)
         if not delegated_ids:
             return []
         visible: list[ResourceMetadata] = []
         for item in items:
-            if item.confidential or item.encryption_tier == "e2ee":
+            if item.confidential or item.encryption_tier != "standard":
                 continue
             if introspection.sub not in item.allowed_subjects:
                 continue

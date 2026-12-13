@@ -90,7 +90,9 @@ def test_cache_ttl_anchored_to_request_start_and_expires_monotonically() -> None
 def test_collection_filter_hides_confidential_e2ee_and_out_of_scope_documents() -> None:
     now = 1_800_000_000
     engine = ResourcePolicyEngine(self_audience="lasuite-docs", wall_clock=lambda: now)
-    intro = _active_introspection(now, resource_ids=("doc-pub", "doc-conf", "doc-e2ee"))
+    intro = _active_introspection(
+        now, resource_ids=("doc-pub", "doc-conf", "doc-e2ee", "doc-unknown-tier", "doc-bob")
+    )
     docs = [
         ResourceMetadata("doc-pub", "Public Minutes", frozenset({"alice"})),
         ResourceMetadata(
@@ -99,8 +101,25 @@ def test_collection_filter_hides_confidential_e2ee_and_out_of_scope_documents() 
         ResourceMetadata(
             "doc-e2ee", "CANARY-E2EE-TITLE", frozenset({"alice"}), encryption_tier="e2ee"
         ),
+        ResourceMetadata(
+            "doc-unknown-tier",
+            "CANARY-TIER",
+            frozenset({"alice"}),
+            encryption_tier="E2EE",
+        ),
         ResourceMetadata("doc-other", "Other Doc", frozenset({"alice"})),
         ResourceMetadata("doc-bob", "Bob Only", frozenset({"bob"})),
     ]
     visible = engine.filter_collection(intro, docs)
     assert [d.resource_id for d in visible] == ["doc-pub"]
+
+    # Direct RS enforcement of wrong audience and expired token (not relying on Menshen filtering)
+    wrong_aud = intro.model_copy(update={"aud": "other-service"})
+    dec_aud = engine.validate_token_context(wrong_aud, required_scope="docs:document:list")
+    assert not dec_aud.allowed and dec_aud.audit_reason == "invalid_audience"
+    assert engine.filter_collection(wrong_aud, docs) == []
+
+    expired = intro.model_copy(update={"exp": now - 1})
+    dec_exp = engine.validate_token_context(expired, required_scope="docs:document:list")
+    assert not dec_exp.allowed and dec_exp.audit_reason == "token_expired_or_not_yet_valid"
+    assert engine.filter_collection(expired, docs) == []

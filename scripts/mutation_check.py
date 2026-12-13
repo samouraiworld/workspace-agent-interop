@@ -67,16 +67,81 @@ MUTANTS: tuple[SecurityMutant, ...] = (
     SecurityMutant(
         name="depth2_resource_escape",
         rel_path="workspace_agent_auth/attenuation.py",
-        original="or not set(requested_resources).issubset(set(subject.parent_resource_ids))",
-        mutated="or False",
+        original="if not set(requested_resources).issubset(set(subject.parent_resource_ids)):",
+        mutated=(
+            "if False and not set(requested_resources).issubset(set(subject.parent_resource_ids)):"
+        ),
         target_tests=("tests/unit/test_attenuation.py", "tests/test_properties.py"),
+    ),
+    SecurityMutant(
+        name="depth2_missing_parent_audience_bypass",
+        rel_path="workspace_agent_auth/attenuation.py",
+        original="if not subject.parent_audience:",
+        mutated="if False and not subject.parent_audience:",
+        target_tests=("tests/unit/test_attenuation.py",),
+    ),
+    SecurityMutant(
+        name="depth2_audience_pivot_bypass",
+        rel_path="workspace_agent_auth/attenuation.py",
+        original="if subject.parent_audience != request.audience:",
+        mutated="if False and subject.parent_audience != request.audience:",
+        target_tests=("tests/unit/test_attenuation.py",),
+    ),
+    SecurityMutant(
+        name="depth2_missing_parent_resources_bypass",
+        rel_path="workspace_agent_auth/attenuation.py",
+        original="if not subject.parent_resource_ids:",
+        mutated="if False and not subject.parent_resource_ids:",
+        target_tests=("tests/unit/test_attenuation.py",),
+    ),
+    SecurityMutant(
+        name="actor_ed25519_sig_bypass",
+        rel_path="workspace_agent_auth/attenuation.py",
+        original="pubkey.verify(sig, signing_input)",
+        mutated="pass",
+        target_tests=("tests/unit/test_attenuation.py",),
+    ),
+    SecurityMutant(
+        name="actor_audience_bypass",
+        rel_path="workspace_agent_auth/attenuation.py",
+        original="if aud != self._expected_audience:",
+        mutated="if False and aud != self._expected_audience:",
+        target_tests=("tests/unit/test_attenuation.py",),
+    ),
+    SecurityMutant(
+        name="may_act_enforcement_bypass",
+        rel_path="workspace_agent_auth/attenuation.py",
+        original="if subject.may_act is not None:",
+        mutated="if False and subject.may_act is not None:",
+        target_tests=("tests/unit/test_attenuation.py",),
+    ),
+    SecurityMutant(
+        name="ttl_overflow_bypass",
+        rel_path="workspace_agent_auth/attenuation.py",
+        original="if request.requested_ttl <= 0 or request.requested_ttl > t_max:",
+        mutated="if False and (request.requested_ttl <= 0 or request.requested_ttl > t_max):",
+        target_tests=("tests/unit/test_attenuation.py",),
     ),
     SecurityMutant(
         name="confidential_resource_bypass",
         rel_path="workspace_agent_auth/policy.py",
-        original='if resource.confidential or resource.encryption_tier == "e2ee":',
-        mutated='if False and (resource.confidential or resource.encryption_tier == "e2ee"):',
+        original='if resource.confidential or resource.encryption_tier != "standard":',
+        mutated='if False and (resource.confidential or resource.encryption_tier != "standard"):',
         target_tests=("tests/test_properties.py",),
+    ),
+    SecurityMutant(
+        name="rs_audience_mismatch_bypass",
+        rel_path="workspace_agent_auth/policy.py",
+        original="if introspection.aud != self._self_audience:",
+        mutated="if False and introspection.aud != self._self_audience:",
+        target_tests=("tests/unit/test_policy_cache.py",),
+    ),
+    SecurityMutant(
+        name="collection_acl_bypass",
+        rel_path="workspace_agent_auth/policy.py",
+        original="if introspection.sub not in item.allowed_subjects:",
+        mutated="if False and introspection.sub not in item.allowed_subjects:",
+        target_tests=("tests/unit/test_policy_cache.py",),
     ),
     SecurityMutant(
         name="cache_invalidation_epoch_race",
@@ -91,6 +156,16 @@ MUTANTS: tuple[SecurityMutant, ...] = (
         original="if event.prev_hash_sha256 != expected_prev:",
         mutated="if False and event.prev_hash_sha256 != expected_prev:",
         target_tests=("tests/unit/test_audit.py", "tests/test_properties.py"),
+    ),
+    SecurityMutant(
+        name="drf_delegated_create_bypass",
+        rel_path="workspace_agent_auth/lasuite_adapter.py",
+        original='if decision.allowed and action == "create" and not self._allow_delegated_create:',
+        mutated=(
+            'if False and decision.allowed and action == "create" '
+            "and not self._allow_delegated_create:"
+        ),
+        target_tests=("tests/unit/test_lasuite_adapter.py",),
     ),
 )
 

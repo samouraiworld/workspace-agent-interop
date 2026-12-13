@@ -13,8 +13,8 @@ TOKEN_TYPE_JWT = "urn:ietf:params:oauth:token-type:jwt"  # noqa: S105
 
 # Matches La Suite Menshen <service>:<resource>:<action> (e.g. docs:document:retrieve)
 # and legacy action:<resource>:<verb> when explicitly enabled by profile.
-_SERVICE_SCOPE_RE = re.compile(r"^[a-z0-9_-]+:[a-z0-9_-]+:[a-z0-9_-]+$")
-_RESOURCE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_SERVICE_SCOPE_RE = re.compile(r"\A[a-z0-9_-]+:[a-z0-9_-]+:[a-z0-9_-]+\Z")
+_RESOURCE_ID_RE = re.compile(r"\A[A-Za-z0-9_-]{1,128}\Z")
 
 MAX_AGENT_TTL_SECONDS = 300
 MAX_DELEGATION_DEPTH = 2

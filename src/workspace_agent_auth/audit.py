@@ -193,12 +193,18 @@ def verify_audit_chain(
     registry: TrustedKeyRegistry,
     *,
     expected_head: tuple[int, str] | None = None,
+    expected_audience: str | None = None,
 ) -> int:
     """Verify sequence continuity, prev_hash links, key trust, Ed25519 sigs, and head checkpoint."""
     expected_seq = 1
     expected_prev = GENESIS_PREV_HASH
 
     for event in events:
+        if expected_audience is not None and event.audience != expected_audience:
+            raise AuditVerificationError(
+                f"Unexpected audit audience at seq {event.seq}: "
+                f"expected {expected_audience!r}, got {event.audience!r}."
+            )
         if event.seq != expected_seq:
             raise AuditVerificationError(
                 f"Audit sequence gap or reorder: expected seq {expected_seq}, got {event.seq}."

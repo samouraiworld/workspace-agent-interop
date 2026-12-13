@@ -14,11 +14,12 @@ collection endpoints (``list``) before counting or serializing documents.
 
 from __future__ import annotations
 
+import base64
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Protocol
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
 import httpx
 
@@ -46,7 +47,7 @@ DRF_ACTION_TO_SCOPE: dict[str, str] = {
 }
 
 
-def validate_service_base_url(raw_url: str, *, allow_insecure_loopback: bool = True) -> str:
+def validate_service_base_url(raw_url: str, *, allow_insecure_loopback: bool = False) -> str:
     """Enforce https:// (no creds, query, or fragment) for remote La Suite / Menshen origins."""
     cleaned = raw_url.strip()
     parsed = urlparse(cleaned)
@@ -56,11 +57,11 @@ def validate_service_base_url(raw_url: str, *, allow_insecure_loopback: bool = T
         raise ValueError("Service base URL must not embed credentials.")
     if parsed.query or parsed.fragment:
         raise ValueError("Service base URL must not contain query or fragment components.")
-    if parsed.scheme == "http" and (
-        not allow_insecure_loopback or parsed.hostname not in _LOOPBACK_HOSTS
-    ):
+    host = parsed.hostname.lower()
+    if parsed.scheme == "http" and (not allow_insecure_loopback or host not in _LOOPBACK_HOSTS):
         raise ValueError(
-            f"Plaintext http:// refused for non-loopback host {parsed.hostname!r}; use https://."
+            f"Plaintext http:// refused for host {parsed.hostname!r}; "
+            "use https:// (or opt in explicitly for loopback tests)."
         )
     return cleaned.rstrip("/")
 
@@ -117,12 +118,14 @@ class LaSuiteDelegatedAgentPermission:
         introspection_extractor: Callable[[Any], IntrospectionResponse | None] | None = None,
         resource_extractor: Callable[[Any], ResourceMetadata] | None = None,
         action_scope_map: dict[str, str] | None = None,
+        allow_delegated_create: bool = False,
     ) -> None:
         self._policy = policy_engine
         self._audit = audit_signer
         self._extract_introspection = introspection_extractor or self._default_introspection
         self._extract_resource = resource_extractor or self._default_resource
         self._action_scopes = dict(action_scope_map or DRF_ACTION_TO_SCOPE)
+        self._allow_delegated_create = allow_delegated_create
 
     @classmethod
     def as_drf_permission_class(
@@ -133,6 +136,7 @@ class LaSuiteDelegatedAgentPermission:
         introspection_extractor: Callable[[Any], IntrospectionResponse | None] | None = None,
         resource_extractor: Callable[[Any], ResourceMetadata] | None = None,
         action_scope_map: dict[str, str] | None = None,
+        allow_delegated_create: bool = False,
     ) -> Callable[[], LaSuiteDelegatedAgentPermission]:
         """Return a zero-arg DRF permission class subclass pre-bound to policy and audit signer."""
 
@@ -144,6 +148,7 @@ class LaSuiteDelegatedAgentPermission:
                     introspection_extractor=introspection_extractor,
                     resource_extractor=resource_extractor,
                     action_scope_map=action_scope_map,
+                    allow_delegated_create=allow_delegated_create,
                 )
 
         _BoundPermission.__name__ = "BoundLaSuiteDelegatedAgentPermission"
@@ -167,8 +172,9 @@ class LaSuiteDelegatedAgentPermission:
         res_id = str(getattr(obj, "id", ""))
         title = str(getattr(obj, "title", ""))
         allowed = frozenset(str(s) for s in getattr(obj, "allowed_subjects", ()))
-        confidential = bool(getattr(obj, "confidential", False))
-        enc_tier = str(getattr(obj, "encryption_tier", "standard"))
+        # Fail closed when confidentiality or encryption_tier metadata is absent on an object.
+        confidential = bool(getattr(obj, "confidential", True))
+        enc_tier = str(getattr(obj, "encryption_tier", "e2ee"))
         return ResourceMetadata(
             resource_id=res_id,
             title=title,
@@ -239,6 +245,17 @@ class LaSuiteDelegatedAgentPermission:
         decision = self._policy.validate_token_context(
             introspection, required_scope=required_scope
         )
+        # Standard DRF create skips has_object_permission; fail closed unless the view explicitly
+        # enforces destination-container confinement and confidentiality policy on create.
+        if decision.allowed and action == "create" and not self._allow_delegated_create:
+            decision = AuthorizationDecision(
+                allowed=False,
+                http_status=403,
+                www_authenticate=None,
+                external_error="access_denied",
+                audit_reason="delegated_create_not_permitted",
+            )
+
         # Fail closed on collection/create endpoints if delegation omits explicit resource_ids
         if decision.allowed and (
             introspection.wc_delegation is None or not introspection.wc_delegation.resource_ids
@@ -254,15 +271,14 @@ class LaSuiteDelegatedAgentPermission:
         request.wc_auth_outcome = LaSuitePermissionOutcome(  # type: ignore[attr-defined]
             decision=decision, required_scope=required_scope
         )
-        # Audit every denial AND every non-object action (list, create) fail-closed.
-        if not decision.allowed or action in {"list", "create"}:
-            self._record_audit(
-                decision=decision,
-                request=request,
-                resource_ref=f"/external_api/v1.0/documents/{action}",
-                required_scope=required_scope,
-                introspection=introspection,
-            )
+        # Audit every permission evaluation unconditionally (denials, collection, custom actions).
+        self._record_audit(
+            decision=decision,
+            request=request,
+            resource_ref=f"/external_api/v1.0/documents/{action}",
+            required_scope=required_scope,
+            introspection=introspection,
+        )
         return decision.allowed
 
     def filter_authorized_resources(
@@ -282,7 +298,7 @@ class LaSuiteDelegatedAgentPermission:
         if not decision.allowed:
             return []
         metas = [self._extract_resource(item) for item in resources]
-        return self._policy.filter_collection(introspection, metas)
+        return self._policy.filter_collection(introspection, metas, required_scope=required_scope)
 
     def has_object_permission(
         self, request: _DrfRequestLike, view: _DrfViewLike, obj: Any
@@ -355,7 +371,7 @@ class LaSuiteDocsLiveClient:
         client_id: str,
         client_secret: str,
         timeout_seconds: float = 10.0,
-        allow_insecure_loopback: bool = True,
+        allow_insecure_loopback: bool = False,
         http_client: httpx.Client | None = None,
     ) -> None:
         self._menshen = validate_service_base_url(
@@ -364,10 +380,19 @@ class LaSuiteDocsLiveClient:
         self._docs = validate_service_base_url(
             docs_base_url, allow_insecure_loopback=allow_insecure_loopback
         )
-        self._auth = (client_id, client_secret)
+        self._client_id = client_id
+        # RFC 6749 Section 2.3.1: form-encode client_id & client_secret before HTTP Basic encoding.
+        basic_raw = f"{quote_plus(client_id)}:{quote_plus(client_secret)}".encode("ascii")
+        self._basic_auth_header = f"Basic {base64.b64encode(basic_raw).decode('ascii')}"
         self._owns_client = http_client is None
         self._client = http_client or httpx.Client(
             timeout=timeout_seconds, follow_redirects=False
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"LaSuiteDocsLiveClient(menshen={self._menshen!r}, docs={self._docs!r}, "
+            f"client_id={self._client_id!r}, client_secret='***REDACTED***')"
         )
 
     def close(self) -> None:
@@ -412,7 +437,7 @@ class LaSuiteDocsLiveClient:
         resp = self._client.post(
             target_url,
             data=form,
-            auth=self._auth,
+            headers={"Authorization": self._basic_auth_header},
             follow_redirects=False,
         )
         resp.raise_for_status()
@@ -448,6 +473,6 @@ class LaSuiteDocsLiveClient:
         return self._client.post(
             target_url,
             data={"token": token},
-            auth=self._auth,
+            headers={"Authorization": self._basic_auth_header},
             follow_redirects=False,
         )
