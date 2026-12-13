@@ -23,12 +23,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install dependencies and run verification + live MCP demo
+      - name: Install dependencies and run verification + formal proofs + live MCP demo
         run: |
           python3 -m pip install --no-cache-dir -e ".[dev]"
-          ruff check src conformance examples tests
-          mypy src conformance examples tests
+          ruff check src conformance examples tests formal scripts
+          mypy src conformance examples tests formal scripts
+          python3 formal/verify_invariants.py
           pytest -v
+          python3 scripts/mutation_check.py
           python3 -m examples.mcp_lasuite_docs.run_demo
 
   workflow-security:

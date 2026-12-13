@@ -21,16 +21,20 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+    "hypothesis>=6.124.0",
     "mypy>=1.14.0",
     "pytest>=8.3.0",
     "ruff>=0.9.0",
+    "z3-solver>=4.14.0.0",
 ]
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6.124.0",
     "mypy>=1.14.0",
     "pytest>=8.3.0",
     "ruff>=0.9.0",
+    "z3-solver>=4.14.0.0",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -48,12 +52,18 @@ ignore = ["S101"]
 "tests/**" = ["S105", "S106"]
 "conformance/**" = ["S105", "S106"]
 "examples/**" = ["S105", "S106"]
+"formal/**" = ["S105", "S106"]
+"scripts/**" = ["S603"]
 
 [tool.mypy]
 python_version = "3.12"
 strict = true
 warn_unreachable = true
 mypy_path = "src"
+
+[[tool.mypy.overrides]]
+module = ["z3", "z3.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]
