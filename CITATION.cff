@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use or build upon this work, please cite it using the metadata below."
+title: "Workspace Agent Interop"
+type: software
+version: "0.1.0-draft"
+date-released: "2026-12-13"
+license: MIT
+authors:
+  - name: "Samouraï Coop"
+    website: "https://samourai.coop"
+abstract: "Least-privilege AI agent delegation (RFC 8693 Token Exchange + MCP), end-to-end access revocation, signed audit trails, and executable interoperability conformance suite for open digital workspaces."
+keywords:
+  - "interoperability"
+  - "oauth2"
+  - "rfc8693"
+  - "mcp"
+  - "ai-agents"
+  - "digital-commons"
+  - "access-revocation"
