@@ -10,7 +10,7 @@ import secrets
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -89,8 +89,44 @@ class VerifiedActor:
     exp: int
 
 
+class ReplayStore(Protocol):
+    """Atomic JTI replay-protection store interface for multi-worker deployments."""
+
+    def check_and_mark(self, replay_key: tuple[str, str], *, exp: int, now: int) -> None:
+        """Record (iss, jti) or raise AttenuationError on replay / capacity exhaustion."""
+
+
+class _InMemoryReplayStore:
+    """Single-process bounded JTI store. Multi-worker deployments must inject a shared store."""
+
+    def __init__(self, *, max_entries: int = 4096) -> None:
+        self._max_entries = max_entries
+        self._lock = threading.Lock()
+        self._seen_jtis: dict[tuple[str, str], int] = {}
+
+    def check_and_mark(self, replay_key: tuple[str, str], *, exp: int, now: int) -> None:
+        with self._lock:
+            expired = [k for k, v in self._seen_jtis.items() if v <= now - MAX_CLOCK_SKEW_SECONDS]
+            for k in expired:
+                del self._seen_jtis[k]
+            if replay_key in self._seen_jtis:
+                raise AttenuationError("invalid_request", "Replayed actor_token jti rejected.")
+            if len(self._seen_jtis) >= self._max_entries:
+                # Fail closed rather than evicting unexpired JTIs (prevents LRU replay bypass).
+                raise AttenuationError(
+                    "temporarily_unavailable",
+                    "Actor replay-protection store is at capacity.",
+                    status_code=503,
+                )
+            self._seen_jtis[replay_key] = exp
+
+
 class ActorJwtVerifier:
-    """Verifies signed EdDSA actor_token JWTs with atomic, fail-closed jti replay guard."""
+    """Verifies signed EdDSA actor_token JWTs with atomic, fail-closed jti replay guard.
+
+    Uses an in-memory bounded replay store by default (single-process reference mode).
+    Multi-worker production deployments must inject a shared atomic ``replay_store``.
+    """
 
     def __init__(
         self,
@@ -100,14 +136,15 @@ class ActorJwtVerifier:
         clock: Callable[[], int],
         max_replay_entries: int = 4096,
         max_actor_ttl_seconds: int = MAX_ACTOR_JWT_TTL_SECONDS,
+        replay_store: ReplayStore | None = None,
     ) -> None:
         self._expected_audience = expected_audience
         self._trusted_keys = dict(trusted_keys)
         self._clock = clock
-        self._max_replay_entries = max_replay_entries
         self._max_actor_ttl = max_actor_ttl_seconds
-        self._lock = threading.Lock()
-        self._seen_jtis: dict[tuple[str, str], int] = {}
+        self._replay_store: ReplayStore = replay_store or _InMemoryReplayStore(
+            max_entries=max_replay_entries
+        )
 
     def verify(self, raw_jwt: str) -> VerifiedActor:
         if len(raw_jwt.encode("utf-8", errors="replace")) > MAX_ACTOR_JWT_BYTES:
@@ -128,6 +165,11 @@ class ActorJwtVerifier:
             )
         if header.get("alg") != "EdDSA":
             raise AttenuationError("invalid_request", "actor_token must use EdDSA algorithm.")
+        if "crit" in header:
+            raise AttenuationError(
+                "invalid_request",
+                "Unsupported critical JWS header parameter ('crit') per RFC 7515 section 4.1.11.",
+            )
         kid = header.get("kid")
         iss = claims.get("iss")
         sub = claims.get("sub")
@@ -171,20 +213,7 @@ class ActorJwtVerifier:
             raise AttenuationError("invalid_request", "actor_token is not yet valid (nbf).")
 
         replay_key = (iss, jti)
-        with self._lock:
-            expired = [k for k, v in self._seen_jtis.items() if v <= now - MAX_CLOCK_SKEW_SECONDS]
-            for k in expired:
-                del self._seen_jtis[k]
-            if replay_key in self._seen_jtis:
-                raise AttenuationError("invalid_request", "Replayed actor_token jti rejected.")
-            if len(self._seen_jtis) >= self._max_replay_entries:
-                # Fail closed rather than evicting unexpired JTIs (prevents LRU replay bypass).
-                raise AttenuationError(
-                    "temporarily_unavailable",
-                    "Actor replay-protection store is at capacity.",
-                    status_code=503,
-                )
-            self._seen_jtis[replay_key] = exp
+        self._replay_store.check_and_mark(replay_key, exp=exp, now=now)
 
         return VerifiedActor(iss=iss, sub=sub, jti=jti, exp=exp)
 
@@ -363,6 +392,12 @@ class AttenuationEngine:
             raise AttenuationError(
                 "invalid_request",
                 "Requested resource_ids exceed human consent scope.",
+            )
+
+        if not requested_resources:
+            raise AttenuationError(
+                "invalid_request",
+                "Delegation requests must bind at least one explicit resource_id.",
             )
 
         if (

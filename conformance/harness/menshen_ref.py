@@ -117,9 +117,9 @@ class MenshenReferenceState:
         try:
             decoded = base64.b64decode(authorization[6:].strip()).decode("utf-8")
             raw_id, raw_secret = decoded.split(":", 1)
-            # RFC 6749 Section 2.3.1 application/x-www-form-urlencoded decoding
-            client_id = urllib.parse.unquote_plus(raw_id)
-            client_secret = urllib.parse.unquote_plus(raw_secret)
+            # Preserve '+' in raw HTTP Basic credentials while decoding RFC 6749 percent-escapes.
+            client_id = urllib.parse.unquote(raw_id)
+            client_secret = urllib.parse.unquote(raw_secret)
         except (ValueError, UnicodeDecodeError):
             return None
         expected = self._creds.get(client_id)

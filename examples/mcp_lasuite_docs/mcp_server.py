@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -15,6 +16,8 @@ from workspace_agent_auth.models import (
     TOKEN_TYPE_ACCESS,
     TOKEN_TYPE_JWT,
 )
+
+_DOC_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
 @dataclass(frozen=True)
@@ -100,6 +103,17 @@ class WorkspaceDocsMcpServer:
         method = request.get("method")
         params = request.get("params") or {}
 
+        if method == "initialize":
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "workspace-agent-interop-docs-demo", "version": "0.1.0"},
+                },
+            }
+
         if method == "tools/list":
             return {
                 "jsonrpc": "2.0",
@@ -109,18 +123,49 @@ class WorkspaceDocsMcpServer:
                         {
                             "name": "list_documents",
                             "description": "List delegated non-confidential workspace documents.",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {"delegated_token": {"type": "string"}},
+                                "required": ["delegated_token"],
+                            },
                         },
                         {
                             "name": "read_document",
                             "description": "Read a delegated non-confidential document by ID.",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "delegated_token": {"type": "string"},
+                                    "doc_id": {"type": "string"},
+                                },
+                                "required": ["delegated_token", "doc_id"],
+                            },
                         },
                         {
                             "name": "update_document",
                             "description": "Update a delegated document when write scope is held.",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "delegated_token": {"type": "string"},
+                                    "doc_id": {"type": "string"},
+                                    "title": {"type": "string"},
+                                    "body": {"type": "string"},
+                                },
+                                "required": ["delegated_token", "doc_id"],
+                            },
                         },
                         {
                             "name": "delete_document",
                             "description": "Attempt to delete a document (blocked without scope).",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "delegated_token": {"type": "string"},
+                                    "doc_id": {"type": "string"},
+                                },
+                                "required": ["delegated_token", "doc_id"],
+                            },
                         },
                     ]
                 },
@@ -149,23 +194,30 @@ class WorkspaceDocsMcpServer:
         with httpx.Client(timeout=3.0, trust_env=False) as client:
             if tool_name == "list_documents":
                 res = client.get(f"{base}/external_api/v1.0/documents/", headers=headers)
-            elif tool_name == "read_document":
+            elif tool_name in ("read_document", "update_document", "delete_document"):
                 doc_id = str(args.get("doc_id", ""))
-                res = client.get(f"{base}/external_api/v1.0/documents/{doc_id}/", headers=headers)
-            elif tool_name == "update_document":
-                doc_id = str(args.get("doc_id", ""))
-                payload = {"title": args.get("title"), "body": args.get("body")}
-                res = client.put(
-                    f"{base}/external_api/v1.0/documents/{doc_id}/",
-                    headers=headers,
-                    json=payload,
-                )
-            elif tool_name == "delete_document":
-                doc_id = str(args.get("doc_id", ""))
-                res = client.delete(
-                    f"{base}/external_api/v1.0/documents/{doc_id}/",
-                    headers=headers,
-                )
+                if not _DOC_ID_RE.match(doc_id) or doc_id in (".", ".."):
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {"code": -32602, "message": "Invalid doc_id format."},
+                    }
+                if tool_name == "read_document":
+                    res = client.get(
+                        f"{base}/external_api/v1.0/documents/{doc_id}/", headers=headers
+                    )
+                elif tool_name == "update_document":
+                    payload = {"title": args.get("title"), "body": args.get("body")}
+                    res = client.put(
+                        f"{base}/external_api/v1.0/documents/{doc_id}/",
+                        headers=headers,
+                        json=payload,
+                    )
+                else:
+                    res = client.delete(
+                        f"{base}/external_api/v1.0/documents/{doc_id}/",
+                        headers=headers,
+                    )
             else:
                 return {
                     "jsonrpc": "2.0",

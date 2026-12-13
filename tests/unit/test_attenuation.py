@@ -205,6 +205,7 @@ def test_attenuation_rejects_scope_escalation_ttl_overflow_and_unverified_actor(
             actor_token_type=TOKEN_TYPE_JWT,
             audience="lasuite-docs",
             scope="docs:document:retrieve",
+            resource_ids="doc-1",
         ),
         subject=subject,
     )

@@ -406,6 +406,7 @@ def run_conformance_suite(adapter: FixtureAdapter) -> list[ConformanceResult]:
                 actor_token=_make_actor_jwt(ctx, "agent:minutes", "c03b"),
                 audience="lasuite-docs",
                 scope="docs:document:retrieve",
+                resource_ids=ctx.public_doc_id,
                 requested_ttl=300,
             )
             assert r3b.status_code == 200 and r3b.json()["expires_in"] <= 46
@@ -477,6 +478,7 @@ def run_conformance_suite(adapter: FixtureAdapter) -> list[ConformanceResult]:
                 actor_token=_make_actor_jwt(ctx, "agent:minutes", "c07"),
                 audience="lasuite-drive",
                 scope="drive:item:create",
+                resource_ids="drive-folder-1",
             )
             assert r7.status_code == 200
             tok_drive = r7.json()["access_token"]

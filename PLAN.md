@@ -21,9 +21,8 @@ workspace-agent-interop/
 │   ├── harness/
 │   │   ├── menshen_ref.py            # Local RFC 8693/7662/7009 server (HMAC-pepper lookup, cascade revoke)
 │   │   └── docs_ref.py               # Local Docs 6.x /external_api/v1.0/documents/* server w/ cache race hooks
-│   ├── runner.py                     # Executes CONF-01..CONF-14 against any FixtureAdapter + URLs
-│   └── report.py                     # Emits deterministic JSON + Markdown conformance scorecard
-├── examples/mcp-lasuite-docs/        # 5-minute runnable local MCP agent demonstrator
+│   └── runner.py                     # Executes CONF-01..CONF-14 & emits JSON conformance scorecard
+├── examples/mcp_lasuite_docs/        # 5-minute runnable local MCP agent demonstrator
 │   ├── mcp_server.py                 # Minimal JSON-RPC MCP tool server mapping audience <-> resource
 │   └── run_demo.py                   # Scripted demo: allow, escalate, confidential canary, live revoke, verify
 └── tests/

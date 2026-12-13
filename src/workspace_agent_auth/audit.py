@@ -137,7 +137,17 @@ class AuditChainSigner:
             else None
         )
         resource_ref = pseudonymize_identifier(self._pseudonym_salt, "res", resource_id_or_path)
-        actor_chain = act.to_ordered_chain() if act is not None else None
+        raw_chain = act.to_ordered_chain() if act is not None else None
+        actor_chain = (
+            [
+                pseudonymize_identifier(self._pseudonym_salt, "act", entry)
+                if "@" in entry
+                else entry
+                for entry in raw_chain
+            ]
+            if raw_chain is not None
+            else None
+        )
 
         with self._lock:
             next_seq = self._seq + 1

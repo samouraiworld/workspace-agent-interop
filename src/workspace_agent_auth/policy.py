@@ -215,9 +215,9 @@ class ResourcePolicyEngine:
 
         assert introspection.sub is not None and introspection.wc_delegation is not None
 
-        # Instance binding check
+        # Instance binding check (fail closed when delegation lacks explicit resource bindings)
         delegated_ids = introspection.wc_delegation.resource_ids
-        if delegated_ids and resource_id not in delegated_ids:
+        if not delegated_ids or resource_id not in delegated_ids:
             return AuthorizationDecision(
                 allowed=False,
                 http_status=403,
@@ -269,13 +269,15 @@ class ResourcePolicyEngine:
         if not introspection.active or not introspection.sub or introspection.wc_delegation is None:
             return []
         delegated_ids = set(introspection.wc_delegation.resource_ids)
+        if not delegated_ids:
+            return []
         visible: list[ResourceMetadata] = []
         for item in items:
             if item.confidential or item.encryption_tier == "e2ee":
                 continue
             if introspection.sub not in item.allowed_subjects:
                 continue
-            if delegated_ids and item.resource_id not in delegated_ids:
+            if item.resource_id not in delegated_ids:
                 continue
             visible.append(item)
         return visible
