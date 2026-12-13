@@ -1,0 +1,77 @@
+"""Workspace Agent Interop core library (MIT)."""
+
+from .attenuation import (
+    ActorJwtVerifier,
+    AttenuationEngine,
+    AttenuationError,
+    ExchangePolicyRule,
+    SubjectResolutionConfig,
+    VerifiedSubject,
+    token_lookup_key,
+)
+from .audit import (
+    AuditChainSigner,
+    AuditSink,
+    AuditSinkUnavailableError,
+    AuditVerificationError,
+    InMemoryAuditSink,
+    TrustedKeyRegistry,
+    pseudonymize_identifier,
+    verify_audit_chain,
+)
+from .jcs import JcsError, canonicalize, loads_strict
+from .models import (
+    ActorClaim,
+    AuditEvent,
+    DelegationMetadata,
+    IntrospectionResponse,
+    MayActClaim,
+    OAuthError,
+    TokenExchangeRequest,
+    TokenExchangeResponse,
+    parse_scopes,
+    validate_scope,
+)
+from .policy import (
+    AuthorizationDecision,
+    CacheEntry,
+    IntrospectionCache,
+    ResourceMetadata,
+    ResourcePolicyEngine,
+)
+
+__all__ = [
+    "ActorClaim",
+    "ActorJwtVerifier",
+    "AttenuationEngine",
+    "AttenuationError",
+    "AuditChainSigner",
+    "AuditEvent",
+    "AuditSink",
+    "AuditSinkUnavailableError",
+    "AuditVerificationError",
+    "AuthorizationDecision",
+    "CacheEntry",
+    "DelegationMetadata",
+    "ExchangePolicyRule",
+    "InMemoryAuditSink",
+    "IntrospectionCache",
+    "IntrospectionResponse",
+    "JcsError",
+    "MayActClaim",
+    "OAuthError",
+    "ResourceMetadata",
+    "ResourcePolicyEngine",
+    "SubjectResolutionConfig",
+    "TokenExchangeRequest",
+    "TokenExchangeResponse",
+    "TrustedKeyRegistry",
+    "VerifiedSubject",
+    "canonicalize",
+    "loads_strict",
+    "parse_scopes",
+    "pseudonymize_identifier",
+    "token_lookup_key",
+    "validate_scope",
+    "verify_audit_chain",
+]

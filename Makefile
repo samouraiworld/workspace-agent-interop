@@ -2,20 +2,20 @@
 
 help:
 	@echo "Targets:"
-	@echo "  make verify  - Run full conformance, unit, and security verification suite"
-	@echo "  make demo    - Run self-contained 5-minute local MCP + Menshen + revocation demo"
-	@echo "  make lint    - Run static analysis, strict typing, and formatting checks"
+	@echo "  make verify  - Run lint, mypy --strict, unit tests, and full CONF-01..CONF-14 HTTP suite"
+	@echo "  make demo    - Run self-contained local conformance scorecard"
+	@echo "  make lint    - Run ruff check and mypy --strict"
 	@echo "  make clean   - Remove local caches and temporary artifacts"
 
-verify:
-	@echo "Phase 1 scaffolding active: specification and implementation plan are ready in spec/v0.1.md and PLAN.md."
-	@test -f spec/v0.1.md && test -f PLAN.md
+verify: lint
+	uv run pytest -v
 
 demo:
-	@echo "Demo harness will be implemented in Milestone M2 (see PLAN.md)."
+	uv run python -m conformance.runner
 
 lint:
-	@echo "Lint checks will be wired in Milestone M1 (ruff + mypy --strict)."
+	uv run ruff check src conformance tests
+	uv run mypy src conformance tests
 
 clean:
 	rm -rf .pytest_cache .mypy_cache .ruff_cache __pycache__ dist build
