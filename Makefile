@@ -11,11 +11,12 @@ verify: lint
 	uv run pytest -v
 
 demo:
+	uv run python -m examples.mcp_lasuite_docs.run_demo
 	uv run python -m conformance.runner
 
 lint:
-	uv run ruff check src conformance tests
-	uv run mypy src conformance tests
+	uv run ruff check src conformance examples tests
+	uv run mypy src conformance examples tests
 
 clean:
 	rm -rf .pytest_cache .mypy_cache .ruff_cache __pycache__ dist build

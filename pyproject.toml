@@ -40,6 +40,7 @@ ignore = ["S101"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S105", "S106"]
 "conformance/**" = ["S105", "S106"]
+"examples/**" = ["S105", "S106"]
 
 [tool.mypy]
 python_version = "3.12"
