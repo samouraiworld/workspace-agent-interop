@@ -40,11 +40,14 @@ def _run_against_external() -> int:
         )
         return 2
 
+    allow_loopback = os.environ.get("ALLOW_INSECURE_LOOPBACK", "1") == "1"
+    revocation_wait_s = float(os.environ.get("MAX_REVOCATION_LAG_SECONDS", "5.5"))
     with LaSuiteDocsLiveClient(
         menshen_base_url=os.environ["MENSHEN_BASE_URL"],
         docs_base_url=os.environ["DOCS_BASE_URL"],
         client_id=os.environ["OAUTH_CLIENT_ID"],
         client_secret=os.environ["OAUTH_CLIENT_SECRET"],
+        allow_insecure_loopback=allow_loopback,
     ) as client:
         exchanged = client.exchange_token(
             subject_token=os.environ["HUMAN_SUBJECT_TOKEN"],
@@ -57,6 +60,8 @@ def _run_against_external() -> int:
         list_resp = client.list_documents(exchanged.access_token)
         doc_resp = client.retrieve_document(exchanged.access_token, os.environ["TARGET_DOC_ID"])
         rev_resp = client.revoke_token(exchanged.access_token)
+        if revocation_wait_s > 0:
+            time.sleep(revocation_wait_s)
         post_rev_resp = client.retrieve_document(
             exchanged.access_token, os.environ["TARGET_DOC_ID"]
         )

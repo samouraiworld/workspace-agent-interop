@@ -258,4 +258,100 @@ def test_live_client_rejects_empty_resource_ids_authority_override_and_passes_lo
         with pytest.raises(ValueError, match="Invalid endpoint path"):
             client.revoke_token("tok", revoke_endpoint_path="//evil.example/steal")
 
+    # Shared DRF action (POST on read-mapped action like `children`) & confidential=None fail closed
+    # AND injected httpx client default auth MUST NOT override selected Menshen credentials.
+    import base64
+
+    import httpx
+
+    seen_auth: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.append(request.headers["Authorization"])
+        return httpx.Response(
+            200,
+            json={
+                "access_token": "tok-1",
+                "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+                "token_type": "Bearer",
+                "expires_in": 30,
+                "scope": "docs:document:retrieve",
+            },
+        )
+
+    with (
+        httpx.Client(
+            auth=("wrong-default", "wrong-secret"),
+            transport=httpx.MockTransport(_handler),
+            trust_env=False,
+        ) as transport,
+        LaSuiteDocsLiveClient(
+            menshen_base_url="https://menshen.example.test",
+            docs_base_url="https://docs.example.test",
+            client_id="sel-id",
+            client_secret="sel+secret",
+            http_client=transport,
+        ) as live_client,
+    ):
+        live_client.exchange_token(
+            subject_token="sub-tok",
+            actor_token="act-tok",
+            audience="docs.local.test",
+            scope="docs:document:retrieve",
+            resource_ids=("doc-1",),
+        )
+        live_client.revoke_token("tok-1")
+    assert len(seen_auth) == 2
+    for hdr in seen_auth:
+        decoded = base64.b64decode(hdr.split()[1]).decode("ascii")
+        assert decoded == "sel-id:sel%2Bsecret"
+
+    # Default resource extractor MUST treat explicit confidential=None as confidential (fail closed)
+    none_meta = LaSuiteDelegatedAgentPermission._default_resource(
+        SimpleNamespace(
+            id="doc-none",
+            title="Unknown",
+            allowed_subjects=("alice@coop.test",),
+            confidential=None,
+            encryption_tier="standard",
+        )
+    )
+    assert none_meta.confidential is True
+
+    # Shared read/write DRF action (e.g. `children` mapped to retrieve/list) denies POST
+    sink = InMemoryAuditSink()
+    reg = TrustedKeyRegistry()
+    key = Ed25519PrivateKey.generate()
+    reg.register("docs.local.test", "k-shared", key.public_key())
+    signer = AuditChainSigner(
+        audience="docs.local.test",
+        kid="k-shared",
+        private_key=key,
+        pseudonym_salt=b"unit-test-salt-16-bytes-min",
+        sink=sink,
+    )
+    policy = ResourcePolicyEngine(self_audience="docs.local.test", wall_clock=lambda: 1000)
+    shared_perm = LaSuiteDelegatedAgentPermission(
+        policy_engine=policy,
+        audit_signer=signer,
+        action_scope_map={"children": "docs:document:list"},
+    )
+    intr = _make_introspection(now=1000, scope="docs:document:list", resource_ids=("doc-1",))
+    post_req = SimpleNamespace(method="POST", wc_introspection=intr)
+    assert shared_perm.has_permission(post_req, SimpleNamespace(action="children")) is False
+    assert (
+        shared_perm.has_object_permission(
+            post_req,
+            SimpleNamespace(action="children"),
+            ResourceMetadata(
+                resource_id="doc-1",
+                title="Public",
+                allowed_subjects=frozenset({"alice@coop.test"}),
+                confidential=False,
+                encryption_tier="standard",
+            ),
+        )
+        is False
+    )
+
     assert run_loopback_check() == 0

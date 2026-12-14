@@ -18,6 +18,7 @@ from workspace_agent_auth.audit import (
     AuditSinkUnavailableError,
     InMemoryAuditSink,
 )
+from workspace_agent_auth.lasuite_adapter import format_oauth_basic_auth_header
 from workspace_agent_auth.models import IntrospectionResponse
 from workspace_agent_auth.policy import (
     IntrospectionCache,
@@ -108,7 +109,12 @@ class DocsReferenceState:
                     res = client.post(
                         f"{self.menshen_url}/auth/token/introspect/",
                         data={"token": raw_token},
-                        auth=(self.service_client_id, self.service_client_secret),
+                        headers={
+                            "Authorization": format_oauth_basic_auth_header(
+                                self.service_client_id, self.service_client_secret
+                            )
+                        },
+                        auth=httpx.Auth(),
                     )
             except httpx.HTTPError:
                 self.log_lines.append("introspection_transport_error")
@@ -121,8 +127,15 @@ class DocsReferenceState:
             except (ValueError, ValidationError):
                 self.log_lines.append("introspection_invalid_payload")
                 return None
-            # An inactive introspection response is always safe to deny immediately.
-            if not parsed.active:
+            # Inactive or already-expired/missing-exp tokens are safe to return directly so the
+            # policy engine responds with deterministic 401 invalid_token (never 503).
+            if not parsed.active or parsed.exp is None or parsed.exp <= self.cache.wall_now():
+                return parsed
+            # When caching is disabled (cache_ttl_seconds == 0), still guard against in-flight
+            # invalidation races via epoch check without requiring cache insertion.
+            if not self.cache.is_enabled():
+                if self.cache.current_epoch() != observed_epoch:
+                    continue
                 return parsed
             # Never authorize using an active response started before an invalidation
             # OR whose response latency already exceeded the revocation freshness budget.

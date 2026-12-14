@@ -124,8 +124,8 @@ def test_attenuation_rejects_scope_escalation_ttl_overflow_and_unverified_actor(
         may_act=MayActClaim(iss="https://agents.local", sub="agent:minutes"),
     )
 
-    # 1. Scope escalation (delete not allowed)
-    with pytest.raises(AttenuationError) as exc1:
+    # 1. Scope escalation (delete not allowed) — includes resource_ids so scope guard runs
+    with pytest.raises(AttenuationError, match="exceeds human entitlements") as exc1:
         engine.exchange(
             source_service="mcp-host",
             request=TokenExchangeRequest(
@@ -136,6 +136,7 @@ def test_attenuation_rejects_scope_escalation_ttl_overflow_and_unverified_actor(
                 actor_token_type=TOKEN_TYPE_JWT,
                 audience="lasuite-docs",
                 scope="docs:document:delete",
+                resource_ids="doc-1",
             ),
             subject=subject,
         )
@@ -381,6 +382,7 @@ def test_attenuation_rejects_scope_escalation_ttl_overflow_and_unverified_actor(
                 actor_token_type=TOKEN_TYPE_JWT,
                 audience="lasuite-docs",
                 scope="docs:document:retrieve",
+                resource_ids="doc-1",
             ),
             subject=subject,
         )

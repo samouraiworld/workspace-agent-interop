@@ -11,6 +11,7 @@ import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from workspace_agent_auth.attenuation import sign_eddsa_jwt
+from workspace_agent_auth.lasuite_adapter import format_oauth_basic_auth_header
 from workspace_agent_auth.models import (
     GRANT_TYPE_TOKEN_EXCHANGE,
     TOKEN_TYPE_ACCESS,
@@ -83,7 +84,12 @@ class WorkspaceDocsMcpServer:
             res = client.post(
                 f"{self._cfg.menshen_url.rstrip('/')}/auth/token/exchange/",
                 data=form,
-                auth=(self._cfg.client_id, self._cfg.client_secret),
+                headers={
+                    "Authorization": format_oauth_basic_auth_header(
+                        self._cfg.client_id, self._cfg.client_secret
+                    )
+                },
+                auth=httpx.Auth(),
             )
         return res.status_code, dict(res.json())
 
@@ -93,7 +99,12 @@ class WorkspaceDocsMcpServer:
             res = client.post(
                 f"{self._cfg.menshen_url.rstrip('/')}/auth/token/revoke/",
                 data={"token": delegated_token},
-                auth=(self._cfg.client_id, self._cfg.client_secret),
+                headers={
+                    "Authorization": format_oauth_basic_auth_header(
+                        self._cfg.client_id, self._cfg.client_secret
+                    )
+                },
+                auth=httpx.Auth(),
             )
         return res.status_code
 

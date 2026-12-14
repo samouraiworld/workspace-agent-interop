@@ -557,6 +557,15 @@ def run_conformance_suite(adapter: FixtureAdapter) -> list[ConformanceResult]:
             )
             if bad_rev.status_code != 200:
                 raise AssertionError(f"CONF-11 anti-oracle revoke status {bad_rev.status_code}")
+            unknown_rev = client.post(
+                f"{ctx.menshen_url}/auth/token/revoke/",
+                data={"token": "nonexistent-anti-oracle-probe-token"},
+                auth=(ctx.other_service_id, ctx.other_service_secret),
+            )
+            if unknown_rev.status_code != 200 or bad_rev.text != unknown_rev.text:
+                raise AssertionError(
+                    f"CONF-11 anti-oracle body mismatch: {bad_rev.text!r} vs {unknown_rev.text!r}"
+                )
             # Token MUST remain active after non-owner revoke attempt
             adapter.invalidate_docs_cache()
             still_ok = client.get(
@@ -630,7 +639,7 @@ def run_conformance_suite(adapter: FixtureAdapter) -> list[ConformanceResult]:
             adapter.restore_subject_acl(ctx.public_doc_id, "alice@example.org")
             results.append(ConformanceResult("CONF-13", True, "Live ACL removal blocked agent"))
 
-            # CONF-14: Introspection outage -> 503, audit outage -> 503, offline Ed25519 verify
+            # CONF-14: Introspection outage -> 503 (audited), audit outage -> 503, offline verify
             adapter.invalidate_docs_cache()
             adapter.set_introspection_outage(True)
             outage_r = client.get(
@@ -649,6 +658,8 @@ def run_conformance_suite(adapter: FixtureAdapter) -> list[ConformanceResult]:
             adapter.set_audit_sink_outage(False)
 
             events = adapter.get_audit_events()
+            if not any(e.reason == "introspection_unavailable" for e in events):
+                raise AssertionError("CONF-14 missing introspection_unavailable audit event")
             head = adapter.get_audit_head_checkpoint()
             verified_count = verify_audit_chain(
                 events,
@@ -658,6 +669,17 @@ def run_conformance_suite(adapter: FixtureAdapter) -> list[ConformanceResult]:
             )
             if verified_count != len(events) or verified_count < 10:
                 raise AssertionError(f"CONF-14 unexpected verified count: {verified_count}")
+            try:
+                verify_audit_chain(
+                    events,
+                    adapter.get_trusted_keys(),
+                    expected_head=head,
+                    expected_audience="wrong-audience",
+                )
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("CONF-14 verify_audit_chain accepted mismatched audience")
             # Verify tamper rejection AND tail-truncation rejection on live audit log
             tampered = [events[0].model_copy(update={"decision": "deny"}), *events[1:]]
             tamper_rejected = False

@@ -36,6 +36,7 @@ from .policy import AuthorizationDecision, ResourceMetadata, ResourcePolicyEngin
 _DOC_ID_RE = re.compile(r"\A[A-Za-z0-9_-]{1,128}\Z")
 _ENDPOINT_PATH_RE = re.compile(r"\A/(?!/)[A-Za-z0-9._~/-]*\Z")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_NO_CLIENT_AUTH = httpx.Auth()
 
 DRF_ACTION_TO_SCOPE: dict[str, str] = {
     "list": "docs:document:list",
@@ -45,6 +46,12 @@ DRF_ACTION_TO_SCOPE: dict[str, str] = {
     "partial_update": "docs:document:update",
     "destroy": "docs:document:delete",
 }
+
+
+def format_oauth_basic_auth_header(client_id: str, client_secret: str) -> str:
+    """RFC 6749 Section 2.3.1: form-encode client_id & client_secret before HTTP Basic encoding."""
+    basic_raw = f"{quote_plus(client_id)}:{quote_plus(client_secret)}".encode("ascii")
+    return f"Basic {base64.b64encode(basic_raw).decode('ascii')}"
 
 
 def validate_service_base_url(raw_url: str, *, allow_insecure_loopback: bool = False) -> str:
@@ -172,9 +179,11 @@ class LaSuiteDelegatedAgentPermission:
         res_id = str(getattr(obj, "id", ""))
         title = str(getattr(obj, "title", ""))
         allowed = frozenset(str(s) for s in getattr(obj, "allowed_subjects", ()))
-        # Fail closed when confidentiality or encryption_tier metadata is absent on an object.
-        confidential = bool(getattr(obj, "confidential", True))
-        enc_tier = str(getattr(obj, "encryption_tier", "e2ee"))
+        # Fail closed when confidentiality or encryption_tier metadata is absent OR explicitly None.
+        raw_conf = getattr(obj, "confidential", None)
+        confidential = True if raw_conf is None else bool(raw_conf)
+        raw_tier = getattr(obj, "encryption_tier", None)
+        enc_tier = "e2ee" if raw_tier is None else str(raw_tier)
         return ResourceMetadata(
             resource_id=res_id,
             title=title,
@@ -245,9 +254,27 @@ class LaSuiteDelegatedAgentPermission:
         decision = self._policy.validate_token_context(
             introspection, required_scope=required_scope
         )
-        # Standard DRF create skips has_object_permission; fail closed unless the view explicitly
-        # enforces destination-container confinement and confidentiality policy on create.
-        if decision.allowed and action == "create" and not self._allow_delegated_create:
+        method = str(getattr(request, "method", "GET")).upper()
+        # Shared DRF actions (e.g., `children` handling GET list & POST create) MUST NOT allow
+        # mutating HTTP methods when mapped to a read-only scope or when delegated create is off.
+        if (
+            decision.allowed
+            and method not in {"GET", "HEAD", "OPTIONS"}
+            and required_scope.endswith((":list", ":retrieve"))
+        ):
+            decision = AuthorizationDecision(
+                allowed=False,
+                http_status=403,
+                www_authenticate=None,
+                external_error="access_denied",
+                audit_reason="method_scope_mismatch",
+            )
+        # Standard DRF create (and POST creation actions) fail closed unless explicitly opted in.
+        if (
+            decision.allowed
+            and (action == "create" or method == "POST")
+            and not self._allow_delegated_create
+        ):
             decision = AuthorizationDecision(
                 allowed=False,
                 http_status=403,
@@ -347,6 +374,27 @@ class LaSuiteDelegatedAgentPermission:
             resource_id=metadata.resource_id,
             resource=metadata,
         )
+        method = str(getattr(request, "method", "GET")).upper()
+        if (
+            decision.allowed
+            and method not in {"GET", "HEAD", "OPTIONS"}
+            and required_scope.endswith((":list", ":retrieve"))
+        ):
+            decision = AuthorizationDecision(
+                allowed=False,
+                http_status=403,
+                www_authenticate=None,
+                external_error="access_denied",
+                audit_reason="method_scope_mismatch",
+            )
+        if decision.allowed and method == "POST" and not self._allow_delegated_create:
+            decision = AuthorizationDecision(
+                allowed=False,
+                http_status=403,
+                www_authenticate=None,
+                external_error="access_denied",
+                audit_reason="delegated_create_not_permitted",
+            )
         request.wc_auth_outcome = LaSuitePermissionOutcome(  # type: ignore[attr-defined]
             decision=decision, required_scope=required_scope
         )
@@ -381,9 +429,7 @@ class LaSuiteDocsLiveClient:
             docs_base_url, allow_insecure_loopback=allow_insecure_loopback
         )
         self._client_id = client_id
-        # RFC 6749 Section 2.3.1: form-encode client_id & client_secret before HTTP Basic encoding.
-        basic_raw = f"{quote_plus(client_id)}:{quote_plus(client_secret)}".encode("ascii")
-        self._basic_auth_header = f"Basic {base64.b64encode(basic_raw).decode('ascii')}"
+        self._basic_auth_header = format_oauth_basic_auth_header(client_id, client_secret)
         self._owns_client = http_client is None
         self._client = http_client or httpx.Client(
             timeout=timeout_seconds, follow_redirects=False
@@ -438,6 +484,7 @@ class LaSuiteDocsLiveClient:
             target_url,
             data=form,
             headers={"Authorization": self._basic_auth_header},
+            auth=_NO_CLIENT_AUTH,
             follow_redirects=False,
         )
         resp.raise_for_status()
@@ -449,6 +496,7 @@ class LaSuiteDocsLiveClient:
         return self._client.get(
             target_url,
             headers={"Authorization": f"Bearer {access_token}"},
+            auth=_NO_CLIENT_AUTH,
             follow_redirects=False,
         )
 
@@ -459,6 +507,7 @@ class LaSuiteDocsLiveClient:
         return self._client.get(
             target_url,
             headers={"Authorization": f"Bearer {access_token}"},
+            auth=_NO_CLIENT_AUTH,
             follow_redirects=False,
         )
 
@@ -474,5 +523,6 @@ class LaSuiteDocsLiveClient:
             target_url,
             data={"token": token},
             headers={"Authorization": self._basic_auth_header},
+            auth=_NO_CLIENT_AUTH,
             follow_redirects=False,
         )

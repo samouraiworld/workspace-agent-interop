@@ -160,11 +160,8 @@ MUTANTS: tuple[SecurityMutant, ...] = (
     SecurityMutant(
         name="drf_delegated_create_bypass",
         rel_path="workspace_agent_auth/lasuite_adapter.py",
-        original='if decision.allowed and action == "create" and not self._allow_delegated_create:',
-        mutated=(
-            'if False and decision.allowed and action == "create" '
-            "and not self._allow_delegated_create:"
-        ),
+        original='and (action == "create" or method == "POST")',
+        mutated='and False and (action == "create" or method == "POST")',
         target_tests=("tests/unit/test_lasuite_adapter.py",),
     ),
 )

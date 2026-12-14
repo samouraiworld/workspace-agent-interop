@@ -46,6 +46,12 @@ class IntrospectionCache:
         with self._lock:
             return self._epoch
 
+    def is_enabled(self) -> bool:
+        return self._max_ttl > 0
+
+    def wall_now(self) -> int:
+        return self._wall_clock()
+
     def begin_lookup(self, cache_key: str) -> tuple[IntrospectionResponse | None, float, int]:
         """Return (cached_response_or_None, started_mono, current_epoch)."""
         now_mono = self._mono_clock()
