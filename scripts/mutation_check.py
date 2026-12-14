@@ -161,13 +161,15 @@ MUTANTS: tuple[SecurityMutant, ...] = (
         name="drf_delegated_create_bypass",
         rel_path="workspace_agent_auth/lasuite_adapter.py",
         original=(
-            "# Standard DRF create (and any action mapped to :create) fails closed unless opted in.\n"
+            "# Standard DRF create (and any action mapped to :create) "
+            "fails closed unless opted in.\n"
             "        if (\n"
             "            decision.allowed\n"
             '            and (action == "create" or required_scope.endswith(":create"))'
         ),
         mutated=(
-            "# Standard DRF create (and any action mapped to :create) fails closed unless opted in.\n"
+            "# Standard DRF create (and any action mapped to :create) "
+            "fails closed unless opted in.\n"
             "        if (\n"
             "            False and decision.allowed\n"
             '            and (action == "create" or required_scope.endswith(":create"))'
