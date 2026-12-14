@@ -319,6 +319,8 @@ def test_live_client_rejects_empty_resource_ids_authority_override_and_passes_lo
     assert none_meta.confidential is True
 
     # Shared read/write DRF action (e.g. `children` mapped to retrieve/list) denies POST
+    # EVEN when allow_delegated_create=True (proving method_scope_mismatch fires independently),
+    # while an authorized non-create POST action (`ai_proxy`) succeeds with delegated create off.
     sink = InMemoryAuditSink()
     reg = TrustedKeyRegistry()
     key = Ed25519PrivateKey.generate()
@@ -334,24 +336,41 @@ def test_live_client_rejects_empty_resource_ids_authority_override_and_passes_lo
     shared_perm = LaSuiteDelegatedAgentPermission(
         policy_engine=policy,
         audit_signer=signer,
-        action_scope_map={"children": "docs:document:list"},
+        action_scope_map={"children": "docs:document:list", "ai_proxy": "docs:document:ai-proxy"},
+        allow_delegated_create=True,
     )
     intr = _make_introspection(now=1000, scope="docs:document:list", resource_ids=("doc-1",))
     post_req = SimpleNamespace(method="POST", wc_introspection=intr)
+    pub_meta = ResourceMetadata(
+        resource_id="doc-1",
+        title="Public",
+        allowed_subjects=frozenset({"alice@coop.test"}),
+        confidential=False,
+        encryption_tier="standard",
+    )
     assert shared_perm.has_permission(post_req, SimpleNamespace(action="children")) is False
+    assert post_req.wc_auth_outcome.decision.audit_reason == "method_scope_mismatch"
     assert (
-        shared_perm.has_object_permission(
-            post_req,
-            SimpleNamespace(action="children"),
-            ResourceMetadata(
-                resource_id="doc-1",
-                title="Public",
-                allowed_subjects=frozenset({"alice@coop.test"}),
-                confidential=False,
-                encryption_tier="standard",
-            ),
-        )
+        shared_perm.has_object_permission(post_req, SimpleNamespace(action="children"), pub_meta)
         is False
+    )
+    assert post_req.wc_auth_outcome.decision.audit_reason == "method_scope_mismatch"
+
+    ai_perm = LaSuiteDelegatedAgentPermission(
+        policy_engine=policy,
+        audit_signer=signer,
+        action_scope_map={"ai_proxy": "docs:document:ai-proxy"},
+        allow_delegated_create=False,
+    )
+    ai_req = SimpleNamespace(
+        method="POST",
+        wc_introspection=_make_introspection(
+            now=1000, scope="docs:document:ai-proxy", resource_ids=("doc-1",)
+        ),
+    )
+    assert ai_perm.has_permission(ai_req, SimpleNamespace(action="ai_proxy")) is True
+    assert (
+        ai_perm.has_object_permission(ai_req, SimpleNamespace(action="ai_proxy"), pub_meta) is True
     )
 
     assert run_loopback_check() == 0

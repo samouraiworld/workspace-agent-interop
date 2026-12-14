@@ -21,6 +21,7 @@ from workspace_agent_auth.audit import (
 from workspace_agent_auth.lasuite_adapter import format_oauth_basic_auth_header
 from workspace_agent_auth.models import IntrospectionResponse
 from workspace_agent_auth.policy import (
+    DEFAULT_MAX_REVOCATION_LAG_SECONDS,
     IntrospectionCache,
     ResourceMetadata,
     ResourcePolicyEngine,
@@ -131,11 +132,14 @@ class DocsReferenceState:
             # policy engine responds with deterministic 401 invalid_token (never 503).
             if not parsed.active or parsed.exp is None or parsed.exp <= self.cache.wall_now():
                 return parsed
-            # When caching is disabled (cache_ttl_seconds == 0), still guard against in-flight
-            # invalidation races via epoch check without requiring cache insertion.
+            # When caching is disabled (cache_ttl_seconds == 0), still enforce both in-flight
+            # epoch invalidation AND revocation latency freshness before authorizing.
             if not self.cache.is_enabled():
                 if self.cache.current_epoch() != observed_epoch:
                     continue
+                if (self.cache.mono_now() - started_mono) >= DEFAULT_MAX_REVOCATION_LAG_SECONDS:
+                    self.log_lines.append("introspection_stale_response")
+                    return None
                 return parsed
             # Never authorize using an active response started before an invalidation
             # OR whose response latency already exceeded the revocation freshness budget.

@@ -269,10 +269,10 @@ class LaSuiteDelegatedAgentPermission:
                 external_error="access_denied",
                 audit_reason="method_scope_mismatch",
             )
-        # Standard DRF create (and POST creation actions) fail closed unless explicitly opted in.
+        # Standard DRF create (and any action mapped to :create) fails closed unless opted in.
         if (
             decision.allowed
-            and (action == "create" or method == "POST")
+            and (action == "create" or required_scope.endswith(":create"))
             and not self._allow_delegated_create
         ):
             decision = AuthorizationDecision(
@@ -387,7 +387,11 @@ class LaSuiteDelegatedAgentPermission:
                 external_error="access_denied",
                 audit_reason="method_scope_mismatch",
             )
-        if decision.allowed and method == "POST" and not self._allow_delegated_create:
+        if (
+            decision.allowed
+            and (action == "create" or required_scope.endswith(":create"))
+            and not self._allow_delegated_create
+        ):
             decision = AuthorizationDecision(
                 allowed=False,
                 http_status=403,
@@ -432,7 +436,7 @@ class LaSuiteDocsLiveClient:
         self._basic_auth_header = format_oauth_basic_auth_header(client_id, client_secret)
         self._owns_client = http_client is None
         self._client = http_client or httpx.Client(
-            timeout=timeout_seconds, follow_redirects=False
+            timeout=timeout_seconds, follow_redirects=False, trust_env=False
         )
 
     def __repr__(self) -> str:

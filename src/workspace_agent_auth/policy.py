@@ -49,6 +49,9 @@ class IntrospectionCache:
     def is_enabled(self) -> bool:
         return self._max_ttl > 0
 
+    def mono_now(self) -> float:
+        return self._mono_clock()
+
     def wall_now(self) -> int:
         return self._wall_clock()
 

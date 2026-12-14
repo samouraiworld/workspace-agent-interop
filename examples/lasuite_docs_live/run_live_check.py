@@ -60,6 +60,13 @@ def _run_against_external() -> int:
         list_resp = client.list_documents(exchanged.access_token)
         doc_resp = client.retrieve_document(exchanged.access_token, os.environ["TARGET_DOC_ID"])
         rev_resp = client.revoke_token(exchanged.access_token)
+        if exchanged.expires_in <= revocation_wait_s + 2:
+            print(
+                f"error: token expires_in ({exchanged.expires_in}s) too short to distinguish "
+                f"revocation from natural expiry after {revocation_wait_s}s wait",
+                file=sys.stderr,
+            )
+            return 2
         if revocation_wait_s > 0:
             time.sleep(revocation_wait_s)
         post_rev_resp = client.retrieve_document(

@@ -30,6 +30,7 @@ from workspace_agent_auth.audit import (
     TrustedKeyRegistry,
     verify_audit_chain,
 )
+from workspace_agent_auth.lasuite_adapter import format_oauth_basic_auth_header
 from workspace_agent_auth.models import (
     GRANT_TYPE_TOKEN_EXCHANGE,
     TOKEN_TYPE_ACCESS,
@@ -360,7 +361,12 @@ def run_conformance_suite(adapter: FixtureAdapter) -> list[ConformanceResult]:
                     data["resource_ids"] = resource_ids
                 if requested_ttl is not None:
                     data["requested_ttl"] = str(requested_ttl)
-                return client.post(f"{ctx.menshen_url}/auth/token/exchange/", data=data, auth=auth)
+                return client.post(
+                    f"{ctx.menshen_url}/auth/token/exchange/",
+                    data=data,
+                    headers={"Authorization": format_oauth_basic_auth_header(auth[0], auth[1])},
+                    auth=httpx.Auth(),
+                )
 
             src_auth = (ctx.source_client_id, ctx.source_client_secret)
             sub_auth = (ctx.sub_orchestrator_id, ctx.sub_orchestrator_secret)
@@ -550,17 +556,27 @@ def run_conformance_suite(adapter: FixtureAdapter) -> list[ConformanceResult]:
             results.append(ConformanceResult("CONF-10", True, "Collection filtered confidentials"))
 
             # CONF-11: RFC 7009 revocation (foreign caller gets anti-oracle 200; source revokes)
+            other_hdr = {
+                "Authorization": format_oauth_basic_auth_header(
+                    ctx.other_service_id, ctx.other_service_secret
+                )
+            }
+            src_hdr = {
+                "Authorization": format_oauth_basic_auth_header(src_auth[0], src_auth[1])
+            }
             bad_rev = client.post(
                 f"{ctx.menshen_url}/auth/token/revoke/",
                 data={"token": tok_conf_test},
-                auth=(ctx.other_service_id, ctx.other_service_secret),
+                headers=other_hdr,
+                auth=httpx.Auth(),
             )
             if bad_rev.status_code != 200:
                 raise AssertionError(f"CONF-11 anti-oracle revoke status {bad_rev.status_code}")
             unknown_rev = client.post(
                 f"{ctx.menshen_url}/auth/token/revoke/",
                 data={"token": "nonexistent-anti-oracle-probe-token"},
-                auth=(ctx.other_service_id, ctx.other_service_secret),
+                headers=other_hdr,
+                auth=httpx.Auth(),
             )
             if unknown_rev.status_code != 200 or bad_rev.text != unknown_rev.text:
                 raise AssertionError(
@@ -579,7 +595,8 @@ def run_conformance_suite(adapter: FixtureAdapter) -> list[ConformanceResult]:
             ok_rev = client.post(
                 f"{ctx.menshen_url}/auth/token/revoke/",
                 data={"token": tok_conf_test},
-                auth=src_auth,
+                headers=src_hdr,
+                auth=httpx.Auth(),
             )
             if ok_rev.status_code != 200:
                 raise AssertionError(f"CONF-11 owner revoke failed: {ok_rev.status_code}")
@@ -587,7 +604,8 @@ def run_conformance_suite(adapter: FixtureAdapter) -> list[ConformanceResult]:
             idem_rev = client.post(
                 f"{ctx.menshen_url}/auth/token/revoke/",
                 data={"token": tok_conf_test},
-                auth=src_auth,
+                headers=src_hdr,
+                auth=httpx.Auth(),
             )
             if idem_rev.status_code != 200:
                 raise AssertionError(f"CONF-11 idempotent revoke failed: {idem_rev.status_code}")
@@ -640,6 +658,7 @@ def run_conformance_suite(adapter: FixtureAdapter) -> list[ConformanceResult]:
             results.append(ConformanceResult("CONF-13", True, "Live ACL removal blocked agent"))
 
             # CONF-14: Introspection outage -> 503 (audited), audit outage -> 503, offline verify
+            events_before_outage = len(adapter.get_audit_events())
             adapter.invalidate_docs_cache()
             adapter.set_introspection_outage(True)
             outage_r = client.get(
@@ -648,6 +667,16 @@ def run_conformance_suite(adapter: FixtureAdapter) -> list[ConformanceResult]:
             )
             assert outage_r.status_code == 503
             adapter.set_introspection_outage(False)
+            outage_events = adapter.get_audit_events()[events_before_outage:]
+            if not any(e.reason == "introspection_unavailable" for e in outage_events):
+                raise AssertionError("CONF-14 missing fresh introspection_unavailable audit event")
+
+            # Verify introspection recovered cleanly BEFORE testing audit sink outage
+            recovered_r = client.get(
+                f"{ctx.docs_url}/external_api/v1.0/documents/{ctx.public_doc_id}/",
+                headers={"Authorization": f"Bearer {tok_c13}"},
+            )
+            assert recovered_r.status_code == 200
 
             adapter.set_audit_sink_outage(True)
             audit_err = client.get(
@@ -658,8 +687,6 @@ def run_conformance_suite(adapter: FixtureAdapter) -> list[ConformanceResult]:
             adapter.set_audit_sink_outage(False)
 
             events = adapter.get_audit_events()
-            if not any(e.reason == "introspection_unavailable" for e in events):
-                raise AssertionError("CONF-14 missing introspection_unavailable audit event")
             head = adapter.get_audit_head_checkpoint()
             verified_count = verify_audit_chain(
                 events,
